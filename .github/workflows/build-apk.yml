@@ -41,9 +41,9 @@ jobs:
             ~/.gradle/wrapper
             ukrduzt_app/.dart_tool
             ukrduzt_app/build
-          key: ${{ runner.os }}-gradle-pub-v4-${{ hashFiles('.github/workflows/build-apk.yml', 'flutter/**', '**/pubspec.yaml') }}
+          key: ${{ runner.os }}-gradle-pub-v5-${{ hashFiles('.github/workflows/build-apk.yml', 'flutter/**', '**/pubspec.yaml') }}
           restore-keys: |
-            ${{ runner.os }}-gradle-pub-v4-
+            ${{ runner.os }}-gradle-pub-v5-
 
       - name: Create Flutter project and copy app files
         run: |
@@ -224,10 +224,6 @@ jobs:
           root_gradle = Path("ukrduzt_app/android/build.gradle")
           text = root_gradle.read_text(encoding="utf-8")
 
-          # In Flutter 3.24+, root build.gradle may already be evaluated when
-          # subprojects are configured, so calling afterEvaluate from root can
-          # fail with "Cannot run Project.afterEvaluate when project is already evaluated".
-          # Instead, configure Android library subprojects directly without afterEvaluate.
           fallback = '''
           subprojects { sub ->
               sub.plugins.withId("com.android.library") {
@@ -249,7 +245,8 @@ jobs:
           }
           '''.strip()
 
-          if "sub.plugins.withId("com.android.library")" not in text:
+          needle = 'sub.plugins.withId("com.android.library")'
+          if needle not in text:
               marker = 'tasks.register("clean", Delete)'
               if marker in text:
                   text = text.replace(marker, fallback + "\n\n" + marker, 1)
