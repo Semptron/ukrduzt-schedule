@@ -55,7 +55,7 @@ class ReminderService {
       requestSoundPermission: true,
     );
     await _plugin.initialize(
-      settings: const InitializationSettings(android: androidInit, iOS: iosInit),
+      const InitializationSettings(android: androidInit, iOS: iosInit),
     );
     _initialized = true;
   }
@@ -127,11 +127,11 @@ class ReminderService {
         ? ' • ${(teacher!).trim()}'
         : '';
     await _plugin.zonedSchedule(
-      id: id,
-      title: 'За $leadMinutes хв • $lessonNumber пара',
-      body: '$subject$roomPart$teacherPart',
-      scheduledDate: fireAt,
-      notificationDetails: const NotificationDetails(
+      id,
+      'За $leadMinutes хв • $lessonNumber пара',
+      '$subject$roomPart$teacherPart',
+      fireAt,
+      const NotificationDetails(
         android: AndroidNotificationDetails(
           'ukrduzt_lesson_reminder',
           'Нагадування про пару',
@@ -142,6 +142,8 @@ class ReminderService {
         iOS: DarwinNotificationDetails(),
       ),
       androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+      uiLocalNotificationDateInterpretation:
+          UILocalNotificationDateInterpretation.absoluteTime,
     );
   }
 
