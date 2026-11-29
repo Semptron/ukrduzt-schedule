@@ -26,7 +26,7 @@ const Map<String, String> kHttpHeaders = {
 /// SharedPreferences, or to the first group the server returns. This is the
 /// simplest form of deep-linking: a push notification or a launcher shortcut
 /// can pass `--dart-define=INITIAL_GROUP=...` so the user lands on their
-/// group without picking it. (A full URI-scheme deep link via uni_links is
+/// group without picking it. (A full URI-scheme deep link via app_links is
 /// out of scope here; it needs a platform intent filter that this snippet-
 /// driven project can't ship from a single dart file.)
 const String kInitialGroup = String.fromEnvironment('INITIAL_GROUP', defaultValue: '');

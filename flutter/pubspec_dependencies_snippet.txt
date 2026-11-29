@@ -25,8 +25,11 @@ dependencies:
   # fails there. 8.x is the last line compatible with 3.24.
   package_info_plus: ^8.3.0
   # Deep-link support: ukrduzt://group/<id> opens the app on that group's
-  # schedule. uni_links streams both cold-start intents and warm taps, so the
+  # schedule. app_links streams both cold-start intents and warm taps, so the
   # same handler covers "app opened from a chat link" and "app already running
   # and the user taps a link". The Android intent filter that owns the scheme
   # is added by the build-apk workflow (see "Register ukrduzt:// deep link").
-  uni_links: ^0.5.1
+  # app_links replaces the discontinued uni_links, whose Android module has no
+  # `namespace` and fails to configure under current AGP. 6.4.x is the last
+  # line supporting Flutter 3.24 (7.x needs Flutter 3.38+).
+  app_links: ">=6.3.3 <7.0.0"

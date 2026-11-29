@@ -8,10 +8,10 @@ library;
 /// schedule. See build-apk.yml "Register ukrduzt:// deep link" step for the
 /// platform-side intent filter.
 ///
-/// This file holds the pure URI parser only — it has no Flutter/uni_links
+/// This file holds the pure URI parser only — it has no Flutter/app_links
 /// dependency, so the unit test (test/deep_link_test.dart) exercises it
 /// without a binding. The wiring of the parsed group id into the running
-/// app (subscribing to uni_links, setting the selected group) lives in
+/// app (subscribing to app_links, setting the selected group) lives in
 /// main.dart because that needs the SharedPreferences and the
 /// ScheduleScreen state.
 

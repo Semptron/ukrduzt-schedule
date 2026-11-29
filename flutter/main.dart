@@ -13,7 +13,7 @@ void main() async {
   // touches the network in dev or tests.
   await initErrorReporting();
   bindFlutterErrorSink();
-  // Subscribe to ukrduzt:// deep links (uni_links). Cold-start links set
+  // Subscribe to ukrduzt:// deep links (app_links). Cold-start links set
   // pendingGroup before the first frame so the schedule opens on the right
   // group; warm taps update it while the app runs. Safe no-op on desktop and
   // in tests where the platform channel has no handler.

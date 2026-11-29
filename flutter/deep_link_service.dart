@@ -1,8 +1,8 @@
 /// Runtime wiring of the ukrduzt:// deep link to the running app.
 ///
-/// This file imports `uni_links` (a platform plugin) and therefore must NOT
+/// This file imports `app_links` (a platform plugin) and therefore must NOT
 /// be initialised from widget initState that also runs under the smoke test
-/// — `uni_links` reaches the host platform via a MethodChannel which has no
+/// — `app_links` reaches the host platform via a MethodChannel which has no
 /// handler in `flutter_test` and would throw. Instead the [_MainShell] calls
 /// [DeepLinkService.instance.init] from `main()` only; the smoke test never
 /// calls `main()`, so the plugin is never poked in tests.
@@ -15,11 +15,11 @@ library deep_link_service;
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:uni_links/uni_links.dart';
+import 'package:app_links/app_links.dart';
 
 import 'deep_link.dart';
 
-/// Owns the uni_links subscription and exposes the latest parsed group id
+/// Owns the app_links subscription and exposes the latest parsed group id
 /// via [pendingGroup], a ValueNotifier the schedule screen listens to.
 ///
 /// A singleton so the one subscription survives hot restarts and so any code
@@ -37,7 +37,7 @@ class DeepLinkService {
   StreamSubscription<String?>? _linkSub;
   bool _initialised = false;
 
-  /// Subscribe to uni_links (cold-start initial link + warm taps). Safe to
+  /// Subscribe to app_links (cold-start initial link + warm taps). Safe to
   /// call more than once. Errors from the platform channel (no handler, e.g.
   /// desktop or a stripped test env) are swallowed: the app still launches
   /// with its normal startup group selection.
@@ -45,12 +45,13 @@ class DeepLinkService {
     if (_initialised) return;
     _initialised = true;
     try {
-      // Cold-start link: the link that *launched* the app. uni_links returns
+      // Cold-start link: the link that *launched* the app. app_links returns
       // null when the app was opened normally (launcher icon).
-      final initial = await getInitialLink();
+      final appLinks = AppLinks();
+      final initial = await appLinks.getInitialLinkString();
       _handle(initial);
       // Warm taps: a link tapped while the app was already running.
-      _linkSub = linkStream.listen(_handle);
+      _linkSub = appLinks.stringLinkStream.listen(_handle);
     } on Exception catch (_) {
       // Plugin not available (desktop / test). pendingGroup stays null and
       // the app falls back to its normal group selection — never fatal.
