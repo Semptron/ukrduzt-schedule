@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Description shown under the widget name in the launcher's "Add
+         widget" picker. Keep it short and user-facing. -->
+    <string name="widget_description">Показує наступну пару обраної групи. Оновлюється кожні 15 хв.</string>
+    <string name="widget_no_lesson">Пар немає</string>
+</resources>

@@ -114,6 +114,65 @@ void main() {
     });
   });
 
+  group('visibleMeetingUrl', () {
+    test('returns a trimmed http(s) meeting url', () {
+      final m = LessonModel.fromJson({
+        'date': '24.11.2026',
+        'group': '101-ЛЛГ-з26',
+        'lesson_number': 1,
+        'subject': 'Фізика',
+        'meeting_url': '  https://zoom.us/j/123456?pwd=abc  ',
+      });
+      expect(visibleMeetingUrl(m), 'https://zoom.us/j/123456?pwd=abc');
+    });
+
+    test('returns null when meeting_url is missing or blank', () {
+      final m = LessonModel.fromJson({
+        'date': '24.11.2026',
+        'group': '101-ЛЛГ-з26',
+        'lesson_number': 1,
+        'subject': 'Фізика',
+      });
+      expect(visibleMeetingUrl(m), isNull);
+    });
+
+    test('rejects a bare meeting code that is not a URL', () {
+      final m = LessonModel.fromJson({
+        'date': '24.11.2026',
+        'group': '101-ЛЛГ-з26',
+        'lesson_number': 1,
+        'subject': 'Фізика',
+        'meeting_url': '123 456 7890',
+      });
+      expect(visibleMeetingUrl(m), isNull);
+    });
+
+    test('rejects a non-http scheme', () {
+      final m = LessonModel.fromJson({
+        'date': '24.11.2026',
+        'group': '101-ЛЛГ-з26',
+        'lesson_number': 1,
+        'subject': 'Фізика',
+        'meeting_url': 'javascript:alert(1)',
+      });
+      expect(visibleMeetingUrl(m), isNull);
+    });
+  });
+
+  group('truncateMeetingUrl', () {
+    test('leaves short urls untouched', () {
+      expect(truncateMeetingUrl('https://zoom.us/j/1'), 'https://zoom.us/j/1');
+    });
+
+    test('truncates long urls with an ellipsis', () {
+      final long = 'https://zoom.us/j/1234567890?pwd=${'x' * 60}';
+      final out = truncateMeetingUrl(long, maxLen: 48);
+      expect(out.length, 48);
+      expect(out.endsWith('…'), isTrue);
+      expect(out.startsWith('https://zoom.us'), isTrue);
+    });
+  });
+
   group('ZoomAccessConfig', () {
     test('link mode has data when url is non-empty', () {
       const cfg = ZoomAccessConfig(mode: 'link', url: 'https://zoom.us/j/1');
@@ -137,6 +196,45 @@ void main() {
       expect(restored.mode, 'credentials');
       expect(restored.meetingCode, '123');
       expect(restored.password, 'pw');
+    });
+  });
+
+  group('_gapMinutes', () {
+    test('positive gap when start is after end', () {
+      // prevEnd 10:20 → currStart 12:00 = 100 min.
+      expect(_gapMinutes('24.11.2026', '10:20', '12:00'), 100);
+    });
+
+    test('zero gap when contiguous lessons', () {
+      expect(_gapMinutes('24.11.2026', '10:20', '10:20'), 0);
+    });
+
+    test('null when time is unparseable', () {
+      expect(_gapMinutes('24.11.2026', '10:20', 'noon'), isNull);
+      expect(_gapMinutes('24.11.2026', 'bad', '12:00'), isNull);
+    });
+
+    test('null when date is malformed', () {
+      expect(_gapMinutes('not-a-date', '10:20', '12:00'), isNull);
+    });
+  });
+
+  group('_icsFormatUtc', () {
+    test('subtracts Kyiv +2h and emits UTC Z timestamp', () {
+      // Kyiv wallclock 12:00 → 10:00 UTC.
+      final dt = DateTime(2026, 11, 24, 12, 0);
+      expect(_icsFormatUtc(dt), '20261124T100000Z');
+    });
+
+    test('crosses midnight correctly', () {
+      // Kyiv 01:30 → previous day 23:30 UTC.
+      final dt = DateTime(2026, 11, 24, 1, 30);
+      expect(_icsFormatUtc(dt), '20261123T233000Z');
+    });
+
+    test('pads single-digit fields', () {
+      final dt = DateTime(2026, 1, 5, 9, 7);
+      expect(_icsFormatUtc(dt), '20260105T070700Z');
     });
   });
 }

@@ -8,3 +8,20 @@ dependencies:
   # file_picker lets the user choose a schedule PDF from the device and upload
   # it to /api/v1/admin/upload (manual override of the portal schedule).
   file_picker: ^8.1.2
+  # Local notifications: "за N хв до пари" reminders. flutter_local_notifications
+  # schedules exact-time notifications via AlarmManager (Android) / UserNotifications
+  # (iOS); timezone is needed to schedule in Europe/Kyiv so a student abroad
+  # still gets the reminder at the right Kyiv moment.
+  flutter_local_notifications: ^18.0.1
+  timezone: ^0.9.4
+  # Crash/exception reporting via Sentry. Disabled at runtime when the
+  # SENTRY_DSN dart-define is absent (dev, tests), so the SDK initialises in
+  # a no-op state and never touches the network. Enable in a release build:
+  #   flutter build apk --release --dart-define=SENTRY_DSN=https://...@sentry.io/123
+  sentry_flutter: ^8.10.1
+  # Deep-link support: ukrduzt://group/<id> opens the app on that group's
+  # schedule. uni_links streams both cold-start intents and warm taps, so the
+  # same handler covers "app opened from a chat link" and "app already running
+  # and the user taps a link". The Android intent filter that owns the scheme
+  # is added by the build-apk workflow (see "Register ukrduzt:// deep link").
+  uni_links: ^0.5.1

@@ -47,11 +47,17 @@ ENV PATH=/home/app/.local/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     TZ=Europe/Kyiv
 
-USER app
+# NOTE: we intentionally do NOT set `USER app` here. On Render the persistent
+# disk (/app/data) is owned by root, so the non-root `app` user cannot write
+# the SQLite DB. docker-entrypoint.sh starts as root, chowns the disk, then
+# drops to uid 10001 via runuser before exec'ing uvicorn. Locally (docker
+# compose) the entrypoint is harmless: chown on an ephemeral dir is cheap.
+COPY --chown=app:app docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8000/health || exit 1
 
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

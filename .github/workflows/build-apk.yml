@@ -134,6 +134,118 @@ jobs:
           manifest.write_text(text, encoding="utf-8")
           PY
 
+      - name: Register ukrduzt:// deep link in AndroidManifest.xml
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          manifest = Path("ukrduzt_app/android/app/src/main/AndroidManifest.xml")
+          text = manifest.read_text(encoding="utf-8")
+
+          # Idempotent: only inject the intent filter once.
+          if "android:scheme=\"ukrduzt\"" in text:
+              print("ukrduzt:// intent filter already present; skipping.")
+          else:
+              # Inject a second <activity-alias> that owns the ukrduzt scheme
+              # so deep links resolve to MainActivity without disturbing the
+              # default LAUNCHER alias flutter create emits. The alias is
+              # enabled by default, targets the real MainActivity, and exports
+              # itself so external apps can fire the intent.
+              intent_filter = (
+                  '        <activity-alias\n'
+                  '            android:name=".DeepLinkAlias"\n'
+                  '            android:targetActivity=".MainActivity"\n'
+                  '            android:exported="true"\n'
+                  '            android:enabled="true">\n'
+                  '            <intent-filter android:autoVerify="false">\n'
+                  '                <action android:name="android.intent.action.VIEW" />\n'
+                  '                <category android:name="android.intent.category.DEFAULT" />\n'
+                  '                <category android:name="android.intent.category.BROWSABLE" />\n'
+                  '                <data android:scheme="ukrduzt" android:host="group" />\n'
+                  '            </intent-filter>\n'
+                  '        </activity-alias>\n'
+              )
+              # Place it right before </application>.
+              if "</application>" not in text:
+                  raise RuntimeError("</application> tag not found in AndroidManifest.xml")
+              text = text.replace("</application>", intent_filter + "</application>", 1)
+              manifest.write_text(text, encoding="utf-8")
+          PY
+
+      - name: Wire up the home-screen widget (Kotlin provider + resources)
+        run: |
+          set -e
+          # Copy the Kotlin AppWidgetProvider and res/ fragments shipped under
+          # flutter/android_widget/ into the generated Flutter project's
+          # android module. The Kotlin file lands next to MainActivity under
+          # the app's package path.
+          mkdir -p ukrduzt_app/android/app/src/main/kotlin/ua/edu/kart/schedule
+          cp flutter/android_widget/kotlin/NextLessonWidgetProvider.kt \
+             ukrduzt_app/android/app/src/main/kotlin/ua/edu/kart/schedule/
+          # Overwrite the generated MainActivity with our version that wires
+          # the widget MethodChannel. Same package path flutter create uses.
+          cp flutter/android_widget/kotlin/MainActivity.kt \
+             ukrduzt_app/android/app/src/main/kotlin/ua/edu/kart/schedule/
+          cp -r flutter/android_widget/res/. ukrduzt_app/android/app/src/main/res/
+
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          manifest = Path("ukrduzt_app/android/app/src/main/AndroidManifest.xml")
+          text = manifest.read_text(encoding="utf-8")
+
+          # Register the AppWidgetProvider + its metadata. Idempotent.
+          if "NextLessonWidgetProvider" in text:
+              print("Widget provider already registered; skipping manifest patch.")
+          else:
+              receiver = (
+                  '        <receiver\n'
+                  '            android:name=".NextLessonWidgetProvider"\n'
+                  '            android:exported="true">\n'
+                  '            <intent-filter>\n'
+                  '                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />\n'
+                  '            </intent-filter>\n'
+                  '            <meta-data\n'
+                  '                android:name="android.appwidget.provider"\n'
+                  '                android:resource="@xml/next_lesson_widget_info" />\n'
+                  '        </receiver>\n'
+              )
+              if "</application>" not in text:
+                  raise RuntimeError("</application> tag not found")
+              text = text.replace("</application>", receiver + "</application>", 1)
+              manifest.write_text(text, encoding="utf-8")
+
+          # Add kotlin-android plugin and work-runtime dependency if missing.
+          app_gradle = Path("ukrduzt_app/android/app/build.gradle")
+          gradle = app_gradle.read_text(encoding="utf-8")
+
+          # Enable kotlin-android plugin (flutter create already emits kotlin
+          # support on recent versions; add defensively).
+          if 'apply plugin: "kotlin-android"' not in gradle:
+              gradle = gradle.replace(
+                  'apply plugin: "com.android.application"',
+                  'apply plugin: "com.android.application"\napply plugin: "kotlin-android"',
+                  1,
+              )
+
+          # Add androidx.work:work-runtime-ktx for the periodic fetch worker.
+          work_dep = "    implementation 'androidx.work:work-runtime-ktx:2.9.1'"
+          if "work-runtime-ktx" not in gradle:
+              if re.search(r"dependencies\s*\{", gradle):
+                  gradle = re.sub(
+                      r"(dependencies\s*\{)",
+                      r"\1\n" + work_dep,
+                      gradle,
+                      count=1,
+                  )
+              else:
+                  gradle += "\ndependencies {\n" + work_dep + "\n}\n"
+
+          app_gradle.write_text(gradle, encoding="utf-8")
+          PY
+
       - name: Decode signing keystore and configure Gradle
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

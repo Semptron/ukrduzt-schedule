@@ -25,6 +25,7 @@ import logging
 import os
 import threading
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import (
@@ -34,13 +35,16 @@ from fastapi import (
     Header,
     HTTPException,
     Query,
+    Request,
     Response,
     UploadFile,
     status,
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from database import (
     add_manual_file,
@@ -54,9 +58,22 @@ from database import (
 )
 from parser import BELLS, parse_schedule_pdf_detailed
 from quality import sanitize_lessons
+import backup
+from json_logging import (
+    configure_json_logging,
+    new_request_id,
+    request_id_var,
+    with_request_id,
+)
 from scraper import run_sync, sha256_bytes
+from widget_endpoint import build_widget_payload
 
-logging.basicConfig(level=logging.INFO)
+# Structured JSON logging: one JSON object per stdout line, with a per-request
+# id propagated via contextvars so every log line in an HTTP request (or a
+# background sync) shares an id. Disabled via LOG_JSON=0 for human-readable
+# local dev and for tests that assert on substrings of plain logs.
+if not configure_json_logging(level=logging.INFO):
+    logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("ukrduzt-backend")
 
 # Sync cadence is configurable so the same image can run with a shorter
@@ -77,6 +94,16 @@ CORS_ALLOW_ORIGINS: list[str] | None = (
     else [o.strip() for o in _cors_raw.split(",") if o.strip()]
 )
 CORS_ALLOW_CREDENTIALS = bool(CORS_ALLOW_ORIGINS)  # credentials require explicit origins
+
+# TrustedHostMiddleware: reject requests whose Host header isn't in this
+# list. Defaults to "*" (accept all — fine for dev and the Render proxy).
+# In production set ALLOWED_HOSTS=ukrduzt-schedule.onrender.com to block
+# host-header spoofing and DNS-rebinding-style attacks.
+_allowed_hosts_raw = os.environ.get("ALLOWED_HOSTS", "*")
+ALLOWED_HOSTS: list[str] = (
+    ["*"] if _allowed_hosts_raw.strip() == "*" else
+    [h.strip() for h in _allowed_hosts_raw.split(",") if h.strip()]
+)
 
 # --- concurrency state -----------------------------------------------------
 # _sync_running is set the instant a sync is *requested* (before the worker
@@ -112,16 +139,26 @@ def _execute_sync_safe(force: bool = False) -> dict[str, Any] | None:
         return None
 
     try:
-        stats = run_sync(force=force)
-        _last_sync_stats = stats
-        _last_sync_error = None
-        _initial_sync_done = True
-        logger.info("Schedule sync finished: %s", stats)
-        return stats
+        # Bind a request_id for the whole sync so all log lines it emits
+        # (scraper, database, backup) share one id — invaluable when triaging
+        # a sync that went wrong from a Render log stream.
+        with with_request_id(f"sync-{new_request_id()}"):
+            stats = run_sync(force=force)
+            _last_sync_stats = stats
+            _last_sync_error = None
+            _initial_sync_done = True
+            logger.info(
+                "Schedule sync finished: %s", stats,
+                extra={"sync_stats": stats, "force": force},
+            )
+            return stats
     except Exception as exc:
         _last_sync_error = str(exc)
         _initial_sync_done = True
-        logger.warning("Schedule sync error: %s", exc)
+        logger.warning(
+            "Schedule sync error: %s", exc, exc_info=True,
+            extra={"force": force},
+        )
         return None
     finally:
         _sync_running.clear()
@@ -163,6 +200,13 @@ async def background_sync_loop() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    # Restore the latest off-site backup if the local DB is empty — the
+    # Render free tier has an ephemeral disk, so without this a redeploy
+    # would wipe the curator's manual uploads (Розділ 2). No-op when the
+    # bucket is unconfigured (local dev, tests). Runs before the first
+    # sync so the restored rows are visible immediately.
+    if backup.is_enabled():
+        backup.restore_if_empty()
     # Kick off the first sync immediately (non-blocking) so the API is ready
     # to serve stale/empty data with a 503 hint while the initial parse runs.
     _start_sync(force=False)
@@ -179,6 +223,19 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="UkrDUZT Correspondence Schedule API", lifespan=lifespan)
 
+# Per-IP rate limiting so one client (or a scraper bot) can't starve the
+# Render free instance. Limits are generous for the read endpoints (a
+# student opens the schedule a handful of times a day) and tight for the
+# admin/sync endpoints (which are expensive). In tests, TestClient uses a
+# fixed remote address so the in-memory counter behaves predictably.
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.util import get_remote_address
+from slowapi.errors import RateLimitExceeded
+
+limiter = Limiter(key_func=get_remote_address, storage_uri="memory://")
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
 # Compress JSON responses > ~1 KB — schedule payloads can be a few hundred KB.
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
@@ -193,6 +250,61 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# TrustedHostMiddleware: rejects any request whose Host header isn't on
+# ALLOWED_HOSTS. With the default "*" this is a no-op; set an explicit list
+# in production to stop host-header spoofing. Added after CORS so the CORS
+# preflight still gets a 400 (not a CORS error) on a spoofed host.
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    """Adds a conservative set of HTTP security headers to every response.
+
+    HSTS tells browsers to use HTTPS for a year (we're behind Render's TLS
+    terminator). X-Content-Type-Options stops MIME-sniffing. X-Frame-Options
+    + Content-Security deny iframe embedding (clickjacking defense).
+    Referrer-Policy leaks only the origin on cross-origin navigations.
+    """
+
+    async def dispatch(self, request, call_next):
+        response = await call_next(request)
+        response.headers["Strict-Transport-Security"] = (
+            "max-age=31536000; includeSubDomains"
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        # Allow only same-origin resources; the API serves no inline scripts
+        # or remote assets, so default-src 'self' is sufficient.
+        response.headers["Content-Security-Policy"] = "default-src 'self'"
+        return response
+
+
+class RequestIdMiddleware(BaseHTTPMiddleware):
+    """Assign/propagate a per-request id for log correlation.
+
+    Honours an incoming ``X-Request-Id`` (so a fronting proxy or the Flutter
+    app can trace a request end-to-end); otherwise generates one. The id is
+    bound to the json_logging contextvar for the duration of the request so
+    every log line emitted by any handler carries it, and echoed back on the
+    response as ``X-Request-Id`` for client-side correlation.
+    """
+
+    async def dispatch(self, request, call_next):
+        incoming = request.headers.get("x-request-id", "").strip()
+        rid = incoming or new_request_id()
+        token = request_id_var.set(rid)
+        try:
+            response = await call_next(request)
+        finally:
+            request_id_var.reset(token)
+        response.headers["X-Request-Id"] = rid
+        return response
+
+
+app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(RequestIdMiddleware)
 
 
 @app.get("/")
@@ -307,7 +419,9 @@ def get_changes(limit: int = Query(20, ge=1, le=100)):
 
 
 @app.get("/api/v1/schedule")
+@limiter.limit("60/minute")
 def get_schedule(
+    request: Request,
     group: str | None = Query(None, description="Точна назва групи, напр. 101-ЛЛГ-з26"),
     teacher: str | None = Query(None, description="Частина ПІБ викладача"),
     date: str | None = Query(None, description="Формат ДД.ММ.РРРР"),
@@ -357,6 +471,170 @@ def get_schedule(
     return {"items": items}
 
 
+@app.get("/api/v1/widget/{group}")
+@limiter.limit("120/minute")
+def get_widget(
+    request: Request,
+    group: str,
+    response: Response = None,
+):
+    """Tiny "next lesson" payload for the Android home-screen widget.
+
+    Returns at most one lesson (the chronologically next upcoming one in Kyiv
+    time) with a small fixed shape so the RemoteViews layout can render it
+    without the full schedule. Cache-Control is short (60s) so the widget's
+    periodic refresh sees a fresh "next" lesson soon after the previous one
+    ends. The widget polls this directly over HTTPS; no auth, group id only.
+    """
+    clean_group = _normalize_query_text(group)
+    if not clean_group:
+        raise HTTPException(status_code=400, detail="Групу не вказано")
+
+    items = query_lessons(group=clean_group)
+    payload = build_widget_payload(items)
+    if response is not None:
+        response.headers["Cache-Control"] = "public, max-age=60"
+    return payload
+
+
+def _escape_ics(value: str) -> str:
+    """Escape a string for an iCalendar property value (RFC 5545 §3.3.11)."""
+    if not value:
+        return ""
+    return (
+        value.replace("\\", "\\\\")
+        .replace(";", "\\;")
+        .replace(",", "\\,")
+        .replace("\n", "\\n")
+        .replace("\r", "")
+    )
+
+
+def _to_ics_timestamp(dt_naive_kyiv: datetime) -> str:
+    """Format a naive Kyiv-local datetime as an UTC iCalendar timestamp (Z).
+
+    Lesson times from the DB are Kyiv wallclock stored as naive strings
+    (e.g. '12:00'). UA is UTC+2 with no DST, so subtracting 2 h gives the real
+    UTC instant. We emit '...Z' (UTC) rather than a VTIMEZONE block — simpler,
+    universally supported, and correct for Ukraine.
+    """
+    utc = dt_naive_kyiv - _KYIV_OFFSET
+    return utc.strftime("%Y%m%dT%H%M%SZ")
+
+
+_KYIV_OFFSET = timedelta(hours=2)
+
+
+@app.get("/api/v1/schedule.ics", response_class=PlainTextResponse)
+@limiter.limit("60/minute")
+def get_schedule_ics(
+    request: Request,
+    group: str | None = Query(None, description="Точна назва групи"),
+    teacher: str | None = Query(None, description="Частина ПІБ викладача"),
+    date: str | None = Query(None, description="Формат ДД.ММ.РРРР (один день)"),
+    source: str | None = Query(
+        None,
+        description="Фільтр джерела: 'portal'/'manual' або пропущено/'all'",
+        pattern="^(portal|manual|all)$",
+    ),
+    response: Response = None,
+):
+    """Return the schedule as an RFC 5545 iCalendar (.ics) feed.
+
+    A calendar client (Google Calendar, Apple Calendar, Outlook) can
+    subscribe to this URL once and refresh automatically. Times are UTC
+    (Z), derived from Kyiv wallclock, so they land correctly on a device
+    in any timezone.
+
+    Content-Type is text/calendar; charset=utf-8 so browsers offer
+    "Add to calendar" instead of rendering the file as text.
+    """
+    clean_group = _normalize_query_text(group)
+    clean_teacher = _normalize_query_text(teacher)
+    clean_date = _normalize_query_text(date)
+
+    if not any([clean_group, clean_teacher]):
+        raise HTTPException(
+            status_code=400,
+            detail="Вкажіть хоча б один параметр: group або teacher",
+        )
+
+    items = query_lessons(
+        group=clean_group,
+        teacher=clean_teacher,
+        date=clean_date,
+        source_type=source,
+    )
+
+    if not items:
+        if _sync_running.is_set():
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Триває синхронізація розкладу, спробуйте через кілька секунд",
+                headers={"Retry-After": "10"},
+            )
+        raise HTTPException(status_code=404, detail="Розклад не знайдено")
+
+    # Sort by date then lesson_number so the feed reads chronologically.
+    items.sort(key=lambda it: (it.get("date", ""), it.get("lesson_number", 0)))
+
+    stamp = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    lines: list[str] = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//ukrduzt//schedule//UK",
+        "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH",
+    ]
+    for it in items:
+        d_raw = (it.get("date") or "").strip()
+        ts = (it.get("time_start") or "").strip()
+        te = (it.get("time_end") or "").strip()
+        try:
+            d_obj = datetime.strptime(d_raw, "%d.%m.%Y")
+        except ValueError:
+            continue
+        try:
+            sh, sm = map(int, ts.split(":"))
+            eh, em = map(int, te.split(":"))
+        except (ValueError, AttributeError):
+            continue
+        start = d_obj.replace(hour=sh, minute=sm)
+        end = d_obj.replace(hour=eh, minute=em)
+        subject = it.get("subject") or "Пара"
+        ltype = (it.get("lesson_type") or "").strip()
+        room = (it.get("room") or "").strip()
+        teacher_name = (it.get("teacher") or "").strip()
+        group_name = (it.get("group_name") or clean_group or "").strip()
+        lnum = it.get("lesson_number")
+        type_suffix = f" ({ltype})" if ltype else ""
+        desc_parts = [p for p in [
+            f"Викладач: {teacher_name}" if teacher_name else "",
+            f"Аудиторія: {room}" if room else "",
+            f"Група: {group_name}" if group_name else "",
+        ] if p]
+        lines += [
+            "BEGIN:VEVENT",
+            f"UID:ukrduzt-{d_raw}-{lnum}-{group_name}@ukrduzt",
+            f"DTSTAMP:{stamp}",
+            f"DTSTART:{_to_ics_timestamp(start)}",
+            f"DTEND:{_to_ics_timestamp(end)}",
+            f"SUMMARY:{_escape_ics(subject)}{type_suffix}",
+            f"LOCATION:{_escape_ics(room)}",
+            f"DESCRIPTION:{_escape_ics(' / '.join(desc_parts))}",
+            "END:VEVENT",
+        ]
+    lines.append("END:VCALENDAR")
+
+    if response is not None:
+        response.headers["Cache-Control"] = "public, max-age=300"
+    # PlainTextResponse sets text/plain; calendar clients accept it, but the
+    # canonical type is text/calendar. Set explicitly on the Response headers.
+    if response is not None:
+        response.headers["Content-Type"] = "text/calendar; charset=utf-8"
+    return "\r\n".join(lines)
+
+
 @app.get("/api/v1/version")
 def get_version():
     """Lightweight endpoint for clients to detect breaking API changes."""
@@ -369,7 +647,9 @@ def get_version():
 
 
 @app.post("/api/v1/sync")
+@limiter.limit("5/minute")
 def trigger_sync(
+    request: Request,
     force: bool = Query(False, description="Примусово перепарсити всі файли"),
     x_sync_token: str | None = Header(default=None, alias="X-Sync-Token"),
 ):
@@ -455,7 +735,9 @@ def _require_sync_token(token: str | None) -> None:
 
 
 @app.post("/api/v1/admin/upload")
+@limiter.limit("10/minute")
 async def upload_manual_schedule(
+    request: Request,
     file: UploadFile = File(..., description="PDF-файл розкладу від куратора"),
     note: str | None = Form(
         default=None,
@@ -536,6 +818,11 @@ async def upload_manual_schedule(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Помилка збереження: {exc}",
         ) from exc
+
+    # A manual upload is the single most precious write (the curator is the
+    # only source for it), so snapshot the DB right away — don't wait for the
+    # next periodic sync. No-op when the bucket is unconfigured.
+    backup.backup_database(reason="manual")
 
     return JSONResponse(
         status_code=status.HTTP_201_CREATED,

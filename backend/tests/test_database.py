@@ -83,3 +83,74 @@ def test_query_by_group_and_teacher_combined(monkeypatch):
     res = database.query_lessons(group="101-ЛЛГ-з26", teacher="баб")
     assert len(res) == 1
     assert res[0]["teacher"] == "Бабенко А. О."
+
+
+def test_init_db_sets_user_version_to_current(monkeypatch):
+    """A fresh DB must end up at the latest migration version so _migrate
+    doesn't redo work on every start."""
+    _fresh_db(monkeypatch)
+    with database.get_connection() as conn:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+    assert version == 2, f"expected v2 (latest), got {version}"
+
+
+def test_migrate_adds_columns_to_legacy_db(monkeypatch):
+    """A pre-existing DB that predates source_type/source_name (version 0,
+    no columns) must be upgraded in place without losing data."""
+    tmp = pathlib.Path(tempfile.mkdtemp()) / "legacy.db"
+    monkeypatch.setattr(database, "DB_PATH", tmp)
+    # Build a legacy DB by hand: tables WITHOUT the new columns, version 0.
+    with database.get_connection() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE lessons (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_url TEXT NOT NULL,
+                date TEXT NOT NULL,
+                group_name TEXT NOT NULL,
+                lesson_number INTEGER NOT NULL,
+                time_start TEXT NOT NULL,
+                time_end TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                room TEXT,
+                lesson_type TEXT,
+                teacher TEXT,
+                meeting_url TEXT,
+                meeting_code TEXT,
+                meeting_password TEXT,
+                raw TEXT NOT NULL
+            );
+            INSERT INTO lessons (source_url, date, group_name, lesson_number,
+                time_start, time_end, subject, raw)
+                VALUES ('http://x', '24.11.2026', '101-ЛЛГ-з26', 1,
+                '09:00', '10:20', 'Фізика', 'r');
+            """
+        )
+        conn.commit()
+    # Now run init_db — _create_schema no-ops on the existing table, _migrate
+    # ALTERs the missing columns and bumps user_version.
+    database.init_db()
+    with database.get_connection() as conn:
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(lessons)")}
+        assert "source_type" in cols
+        assert "source_name" in cols
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        assert version == 2
+        # The row we inserted before migration must survive.
+        row = conn.execute(
+            "SELECT subject, source_type FROM lessons WHERE group_name=?",
+            ("101-ЛЛГ-з26",),
+        ).fetchone()
+        assert row["subject"] == "Фізика"
+        # The ALTER gave the new column the DEFAULT 'portal'.
+        assert row["source_type"] == "portal"
+
+
+def test_migrate_is_idempotent(monkeypatch):
+    """Running init_db twice must not raise and must not change user_version."""
+    _fresh_db(monkeypatch)
+    database.init_db()  # second call
+    database.init_db()  # third call
+    with database.get_connection() as conn:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+    assert version == 2

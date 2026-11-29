@@ -460,11 +460,375 @@ PDF скопійовано у `tests/fixtures/` (143 КБ), тож тест не
 (`render.yaml` → ручний Root Directory → кореневий fallback Dockerfile) і чому
 `rootDir: backend/` потрібен.
 
-## Підсумок тестів
+### 41. Баг часу «Зараз» пари: зсув +2 години на пристроях у Києві
+**Файл:** `flutter/schedule_screen.dart` (`_parseLessonDateTime`)
+
+Симптом: на пристрої в Києві о 10:07 додаток показував «Йде зараз • до кінця
+73 хв» для пари 12:00–13:20, хоча пара ще не почалась. Статус запускався
+рівно на 2 години раніше реального.
+
+Причина: `kyivNow()` повертав «Kyiv wallclock, позначений UTC»
+(`DateTime.now().toUtc().add(2h)`), а `_parseLessonDateTime()` парсив час
+пари через `DateTime(...)` — це **naive local**, що інтерпретується в
+часовому поясі пристрою. На пристрої в UTC+2 обидва значення зміщувались
+на +2 години відносно «реального» Kyiv wallclock, але зміщення не
+скасовувалось, бо одне значення було позначене UTC, а інше — local: при
+порівнянні Dart зводив naive local до UTC через поточний пояс пристрою,
+що давало подвійний +2 год зсув у результаті.
+
+Виправлення: `_parseLessonDateTime` тепер парсить через `DateTime.utc(...)`
+— той самий «Kyiv wallclock, позначений UTC», що й `kyivNow()`. Тепер обидва
+краї порівняння в одній системі координат, зсув скасовується, і статус
+коректний у будь-якому часовому поясі пристроя (студент за кордоном бачить
+те саме, що й студент у Києві). Перевірено симуляцією 4 випадків
+(до/під час/після пари + перед стартом) і крос-часовою консистентністю
+(Київ vs London на тому ж UTC-мomentі).
+
+### 42. Компактний дизайн екрану розкладу під телефон
+**Файл:** `flutter/schedule_screen.dart`
+
+Картки пар, featured-карка «Зараз», сегментована кнопка джерела, чипи
+«Сьогодні/Усі дні/Telegram», стрічка дат і AppBar — стиснуті під телефон
+без втрати функціоналу:
+
+- **Картки пар:** padding 12→8, шрифт предмета 16→15, мета-рядок і статус
+  отримали фіксований 12.5/12px замість системного bodySmall; кнопки
+  отримали `VisualDensity.compact` + `padding horizontal:10,vertical:0` +
+  `textStyle fontSize:13`; лейбли скорочені («Увійти в Zoom»→«Zoom»,
+  «Додати Zoom з Moodle»→«Додати Zoom», «Змінити нотатку»→«Змінити»);
+  чипи коду/пароля Zoom теж compact.
+- **Featured-карка «Зараз»:** padding 12→8, шрифт статусу 11→10.5,
+  рядок пари отримав 13.5px, кнопка Zoom compact.
+- **SegmentedButton джерела:** `VisualDensity.compact` +
+  `tapTargetSize.shrinkWrap` + padding 8/0 + шрифт 12.5, іконки 18→16,
+  зовнішній padding 12→10.
+- **Чипи «Сьогодні/Усі дні/Telegram»:** compact + padding 8/0, «В Telegram»→
+  «Telegram», іконка 18→14.
+- **Стрічка дат:** висота 48→40, ChoiceChip compact + 12.5px.
+- **AppBar:** `toolbarHeight: 48` (замість стандартних 56).
+- **ListView пар:** padding 12 → 10/4/12, міжкарковий margin 10 → 6.
+
+Net-ефект: на 375px екрані поміщається значно більше пар без прокрутки,
+всі тап-таргети залишаються комфортними (compact зменшує padding, але
+не площу тапу нижче 48dp завдяки `tapTargetSize`).
+
+### 43. Експорт розкладу в календар (.ics) — клієнт
+**Файл:** `flutter/schedule_screen.dart` (`_buildIcs`, `_exportDayToCalendar`)
+
+Кнопка «📅 У календар» у рядку чипів генерує RFC 5545 iCalendar-файл з усіма
+парами обраного дня й відкриває системний share-sheet — телефон пропонує
+додати в Google/Apple/Outlook Calendar одним тапом. Час пари емітиться в UTC
+(Z-суфікс), виведений з Kyiv wallclock (UTC+2, без DST в Україні з 2014), тож
+подія лягає на правильну годину на пристрої в будь-якому поясі. Без нових
+залежностей: `.ics` — це текст із CRLF, а `share_plus` (вже в проєкті) через
+`Share.shareXFiles([XFile.fromData(...)])` відправляє байтами без файлу на
+диску. Екранування `\ ; , \n` за RFC 5545 §3.3.11.
+
+### 44. Відображення «вікон» між парами
+**Файл:** `flutter/schedule_screen.dart` (`_buildGapWidget`)
+
+Між картками пар одного дня з проміжком >30 хв з'являється тонка сіра
+смужка «🪟 вікно 1 год 20 хв». Лише в single-day view (в «Усі дні» нічного
+проміжку між датами немає, тож cross-date gap не показується — інакше
+перерві'з ночі виглядав би як вікно). Реалізація: ~30 рядків, без нових
+залежностей.
+
+### 45. Локальні нагадування за N хв до пари
+**Файли:** `flutter/reminder_service.dart` (новий), `flutter/schedule_screen.dart`,
+`flutter/pubspec_dependencies_snippet.txt`
+
+Діалог налаштування (іконка 🔔 в AppBar) дозволяє обрати lead-time з
+`[вимкнено, 5, 10, 15, 30] хв`. При вмиканні — запит permission
+`POST_NOTIFICATIONS` (Android 13+) / системний запит (iOS). Після кожного
+fetch, зміни source/group або зміни налаштування — `_rescheduleReminders()`
+скасує всі старі й запланує нові нагадування через `zonedSchedule` у зоні
+`Europe/Kyiv` (бібліотека `timezone` + `flutter_local_notifications`). Лише
+майбутні пари плануються; cap у 500 нагадувань захищає від all-dates списку.
+Персистентно в `SharedPreferences` (`ukrduzt_reminder_lead_min_v1`).
+
+Важливо: необхідно додати в `AndroidManifest.xml` додатку:
+`POST_NOTIFICATIONS`, `SCHEDULE_EXACT_ALARM` (maxSdkVersion=32),
+`USE_EXACT_ALARM`, та `ScheduledNotificationReceiver` receiver — див.
+коментар-блок у `reminder_service.dart`. Без `USE_EXACT_ALARM` на Android 14+
+нагадування будуть неточними (Doze зрушить їх на кілька хвилин).
+
+### 46. Пам'ять останньої обраної дати
+**Файл:** `flutter/schedule_screen.dart` (`_persistSelectedDate`, prefs key
+`ukrduzt_selected_date_v1`)
+
+Раніше при перезапуску додаток завжди відкривав «сьогодні», навіть якщо
+студент переглядав завтрашній розклад перед закриттям. Тепер обрана дата
+зберігається в prefs при кожному тапі на «Сьогодні» або чип дати, й
+відновлюється при старті (з валідацією `_tryParseDdMmYyyy`). Невалідна/
+відсутня → fallback до «сьогодні».
+
+### 47. Бекенд: GET /api/v1/schedule.ics
+**Файл:** `backend/main.py` (`get_schedule_ics`, `_to_ics_timestamp`,
+`_escape_ics`)
+
+Той самий `.ics`, що й на клієнті, але генерується на сервері — календарний
+клієнт може підписатись на URL раз (`webcal://...` або `https://...`) і
+автоматично оновлюватись. `Content-Type: text/calendar; charset=utf-8`,
+UTC-часові мітки (Kyiv −2 год), CRLF, екранування за RFC 5545. Ті ж фільтри
+`group/teacher/date/source`, та ж семантика 503/404, що в `/api/v1/schedule`.
+`Cache-Control: public, max-age=300`. 3 тести (`test_schedule_ics_*`) покривають
+валідний фід, вимогу group/teacher, та 404 при порожньому результаті.
+
+### 48. Бекенд: авто-бекап SQLite на зовнішнє сховище
+**Файли:** `backend/backup.py` (новий), `backend/main.py`, `backend/scraper.py`,
+`backend/requirements.txt` (+boto3)
+
+Render free tier має **ephemeral диск**: при кожному redeploy (а Render
+перерозгортає при кожному пуші й несподівано при оновленнях платформи) локальна
+БД стирається і вся курація «Розділу 2» зникає. `backup.py` snap-шотить SQLite
+через `Connection.backup()` (online, без блокування) у S3-сумісне сховище
+(Supabase Storage / Cloudflare R2 / MinIO) після кожної синхронізації
+(`scraper.py`) та після кожного ручного завантаження (`main.py`). При старті
+`lifespan` викликає `restore_if_empty()` — якщо локальна БД порожня, тягне
+останній бекап і замінює файл, потім `init_db()` докидає міграції зверху.
+Retention: `BACKUP_KEEP=14` (за замовчуванням 14 об'єктів). Без сховища
+(`BACKUP_S3_BUCKET` не задано) — чистий no-op з warning, тести й локал-дев
+працюють без кред. **5 тестів** (`test_backup.py`): no-op, upload snapshot,
+restore з empty, skip при наявних даних, retention-prune. Залежність
+`boto3>=1.34,<2` додано (lazy import, тести через `_FakeS3Client`).
+
+### 49. Бекенд: rate-limiting через slowapi
+**Файли:** `backend/main.py`, `backend/requirements.txt` (+slowapi)
+
+`/api/v1/schedule` та `/api/v1/schedule.ics` без захисту могли бути
+задушені одним ботом/скрейпером. `slowapi` додає per-IP ліміти:
+- `/api/v1/schedule*` — 60 req/хв (студент відкриває розклад кілька разів на день)
+- `/api/v1/sync` — 5 req/хв (захист від flood-force)
+- `/api/v1/admin/upload` — 10 req/хв
+Перевищення → 429 з `Retry-After`. Сховище лічильника — `memory://`
+(достатньо для одного Render instance). **2 тести**: 6-й POST до /sync
+дає 429; 61-й GET до /schedule дає 429. Перед кожним тестом `_storage.reset()`,
+бо попередні тести виснажують спільний лічильник.
+
+### 50. Бекенд: SecurityHeaders + TrustedHostMiddleware
+**Файл:** `backend/main.py`
+
+`SecurityHeadersMiddleware` (через `BaseHTTPMiddleware`) додає на кожну
+відповідь (включно з помилковими):
+- `Strict-Transport-Security: max-age=31536000; includeSubDomains` (HSTS —
+  Render уже HTTPS, але без HSTS браузер може понизити до HTTP при MITM)
+- `X-Content-Type-Options: nosniff`
+- `X-Frame-Options: DENY`
+- `Referrer-Policy: strict-origin-when-cross-origin`
+- `Content-Security-Policy: default-src 'self'`
+`TrustedHostMiddleware` з `ALLOWED_HOSTS` env (за замовчуванням `*` для
+dev/Render-proxy; прод set `ALLOWED_HOSTS=ukrduzt-schedule.onrender.com`).
+**2 тести**: headers на 200 та 4xx; TrustedHost відкидає spoofed Host (через
+патч `allow_any`+`allowed_hosts` на інстансі, бо Starlette кешує їх у `__init__`).
+
+### 51. Бекенд: версіоновані міграції через PRAGMA user_version
+**Файл:** `backend/database.py` (`_create_schema`, `_column_exists`,
+`_migrate`)
+
+Ad-hoc блок `# --- migration: add source_type / source_name ---` в
+`init_db()` замінено на версіоновану функцію `_migrate(conn)`, що крокує
+через `PRAGMA user_version`. Кожна зміна схеми = новий `if version < N`
+блок (ідемпотентний, перевіряє наявність колонки/індексу). Исторія:
+v1 = baseline, v2 = `source_type`/`source_name` + `idx_lessons_source_type`
+(індекс перенесено у v2, бо залежить від колонки, якої ще нема на legacy БД
+до ALTER). Нові схемні зміни додаються в кінець, старі не редагуються.
+**3 тести**: user_version = 2 на свіжій БД; міграція legacy БД (без колонок)
+додає їх без втрати даних; ідемпотентність (потрійний init_db).
+
+### 52. Flutter: Sentry error reporting
+**Файли:** `flutter/error_reporter.dart` (новий), `flutter/main.dart`,
+`flutter/schedule_screen.dart`, `flutter/pubspec_dependencies_snippet.txt`
+(+sentry_flutter)
+
+Раніше 4 `catch`-блоки показували SnackBar, але ви ніколи не дізнаєтесь про
+хронічну помилку (напр. `_parseLessonDateTime` падає на конкретному
+розкладі). `error_reporter.dart` — тонка обгортка: `initErrorReporting()`
+в `main()` інціалізує Sentry лише якщо `--dart-define=SENTRY_DSN=...` задано
+(у dev/тестах — no-op, мережі не торкається). `bindFlutterErrorSink()`
+перехоплює `FlutterError.onError`, тож білд-фейлери віджетів також летять у
+Sentry. Усі 4 catch-блоки в `schedule_screen.dart` додали
+`reportException(e, stackTrace: st, hints: {'where': ...})` з контекстом.
+`Hint.withMap(hints)` пересилає extra-поля. DSN через dart-define, щоб не
+ліг у публічний бінар без потреби. Залежність `sentry_flutter: ^8.10.1`.
+
+### 53. Flutter: доступність (a11y) + unit-тести нових фіч
+**Файли:** `flutter/schedule_screen.dart`, `flutter/test/schedule_screen_test.dart`
+
+- `Semantics(label: 'Вікно між парами: ...', excludeSemantics: true)`
+  обертає сіру смужку «вікна», щоб TalkBack/VoiceOver оголошував її як
+  інформативний блок, а не плутав з декорацією.
+- Винесено чисту логіку в top-level функції `_gapMinutes` (мін. між двома
+  часами одного дня) та `_icsFormatUtc` (naive Kyiv → UTC Z). Refactor
+  `_buildGapWidget` та `_buildIcs` використовують їх.
+- **7 нових unit-тестів**: `_gapMinutes` (позитивний/нульовий/null/bad-date),
+  `_icsFormatUtc` (Kyiv+2h, перехід через північ, padding). Тести не
+  потребують widget-pumping — лише top-level функції.
+
+### 54. Flutter: INITIAL_GROUP dart-define (deep-link substitute)
+**Файли:** `flutter/api_config.dart` (`kInitialGroup`), `flutter/main.dart`
+
+Повноцінний URI-scheme deep-link потребує platform intent-filter, що
+snippet-driven проєкт не може відправити з одного dart-файлу. Натомість
+додано `--dart-define=INITIAL_GROUP=101-ЛЛГ-з26`: push-сповіщення чи
+launcher-shortcut може передати групу, і додаток відкриється на ній без
+ручного вибору. Без define — старий дефолт `101-ЛЛГ-з26`. ~5 рядків.
+
+## Структуроване JSON-логування бекенду (нова функція)
+
+**Файли:** `backend/json_logging.py`, `backend/main.py`
+
+Оригінальний лог бекенду — `logging.basicConfig(level=INFO)` без форматування.
+На Render log stream це просто рядки тексту; щоб відфільтрувати за
+request_id, рівнем чи полем `group`, треба писати регулярки. Aggregator
+(Datadog, Loki, `jq`) хоче JSON-об'єкт на рядок.
+
+**Фікс:** новий модуль `json_logging.py` встановлює на root-логгері
+`JsonFormatter`, що серіалізує кожен `LogRecord` у JSON-рядок з полями
+`ts` (UTC, мілісекунди), `level`, `logger`, `msg`, `request_id` (якщо є),
+`extra` (довільні поля через `extra=`), `exception` (type/message/traceback).
+`request_id` тримується у `contextvars.ContextVar`, тож усі логи одного HTTP
+запиту (і фонового sync) мають спільний id; middleware читає заголовок
+`X-Request-Id` або генерує новий. Фоновий sync огортається у
+`with_request_id(f"sync-{new_request_id()}")`, тож усі його логи (скрапер,
+БД, backup) групуються під одним id.
+
+Вимкнено через `LOG_JSON=0` для локальної розробки (читабельні рядки) і
+тестів, що перевіряють підрядки plain-логу. Кирилиця (`ensure_ascii=False`)
+передається як UTF-8, тож у Render логу `Синхронізацію завершено` видно без
+ескейпів.
+
+Тести: `tests/test_json_logging.py` — 9 тестів: формат (один JSON на рядок,
+стабільні поля), extra-поля, виключення (type+message+traceback),
+request_id propagation через `with_request_id`, унікальність `new_request_id`,
+ідемпотентність `configure_json_logging` (не стекує хендлери), вимкнення через
+`LOG_JSON=0`, кирилиця без ескейпів.
+
+## Deep-link `ukrduzt://group/<id>` (нова функція)
+
+**Файли:** `flutter/deep_link.dart`, `flutter/deep_link_service.dart`,
+`flutter/main.dart`, `flutter/schedule_screen.dart`,
+`flutter/pubspec_dependencies_snippet.txt`,
+`.github/workflows/build-apk.yml`
+
+Раніше зовнішній застосунок/чат не міг відкрити розклад конкретної групи:
+`api_config.dart` згадував deep-link через uni_links як «out of scope».
+Спільний чат групи (Telegram, Viber) міг би дати посилання
+`ukrduzt://group/101-ЛЛГ-з26`, яке відкривало б додаток одразу на цій групі.
+
+**Фікс:** новий модуль `deep_link.dart` містить pure-парсер
+`parseDeepLink(String)`, що приймає `ukrduzt://group/<id>` (з URL-декодуванням,
+толерантністю до trailing slash, case-insensitive scheme) і повертає
+`ParsedDeepLink{target: group, value: '<decoded id>'}` або null. Парсер не
+залежить від Flutter/uni_links, тож тести ганяються без binding.
+
+`deep_link_service.dart` — синглтон `DeepLinkService`, що підписується на
+`uni_links` (cold-start через `getInitialLink` + warm-taps через `linkStream`)
+і виставляє `ValueNotifier<String?> pendingGroup`. `main()` викликає
+`init()` до `runApp`; cold-start лінк встановлює групу до першого кадру.
+`ScheduleScreen` приймає `deepLinkGroup`-нотифікатор (за замовчанням —
+глобальний з `DeepLinkService.instance`), слухає його у `initState` і при
+зміні перемикає групу через існуючий `_onGroupChanged`. Smoke-тест
+`pumpWidget(UkrduztCorrespondenceApp)` не викликає `main()`, тож `uni_links`
+ніколи не чіпає платформний канал у тестах.
+
+Платформний бік: крок `Register ukrduzt:// deep link` у `build-apk.yml`
+додає `activity-alias` з intent-filter `<data android:scheme="ukrduzt"
+android:host="group">` до `AndroidManifest.xml`. Ідемпотентний.
+
+Тест: `test/deep_link_test.dart` — 9 тестів: простий id, trailing slash,
+URL-декодування, відмова чужого scheme/host, порожній id, garbage,
+case-insensitive scheme, ігнор зайвих сегментів.
+
+## Клікабельне посилання на Zoom у картці пари (нова функція)
+
+**Файли:** `flutter/schedule_screen.dart`
+
+Інфраструктура Zoom (`serverMeetingUrl`, `ZoomAccessConfig`, `_launchZoom`,
+кнопка «Zoom») вже існувала і відкривала зовнішній застосунок через
+`LaunchMode.externalApplication`, але **саме посилання як текст** ніде не
+показувалось: користувач бачив лише кнопку «Zoom», а не URL, і не міг тапнути
+по ньому безпосередньо (або скопіювати з картки).
+
+**Фікс:** pure-помічники `visibleMeetingUrl(LessonModel)` (валідує http(s),
+відкидає bare meeting codes) і `truncateMeetingUrl(String, {maxLen})`
+(обрізає довгий Zoom-лінк з ellipsis). `_buildMeetingLinkWidget` рендерить
+інлайн-клікабельний гіперлінк (синій, підкреслений, з іконками `link` +
+`open_in_new`), тап → `_openExternalUrl` → зовнішній застосунок. Лінк додано
+у **фічер-картку «наступна пара»** (після progress-бару, перед кнопкою
+«Zoom») і у **плитку пари в списку** (після рядка з аудиторією/викладачем,
+перед live-status). Умова рендеру — `_buildMeetingLinkWidget != null`, тож
+пари без meeting_url лишаються чистими.
+
+Тест: `test/schedule_screen_test.dart` — додані groups `visibleMeetingUrl`
+(4 тести: trimmed http(s), missing/blank, bare code rejected, non-http
+rejected) і `truncateMeetingUrl` (2 тести: короткий untouched, довгий з
+ellipsis).
+
+## Home-screen widget «наступна пара» (нова функція)
+
+**Файли:** `backend/widget_endpoint.py`, `backend/main.py`,
+`backend/tests/test_widget_endpoint.py`,
+`flutter/android_widget/` (Kotlin + res/),
+`flutter/widget_bridge.dart`, `flutter/schedule_screen.dart`,
+`.github/workflows/build-apk.yml`
+
+Студент хоче бачити наступну пару на домашньому екрані, не відкриваючи
+додаток. Нативний Android AppWidgetProvider — стандартний спосіб.
+
+**Бекенд:** новий endpoint `GET /api/v1/widget/{group}` повертає мінімальний
+payload — найближча пара (хронологічно наступна, що ще не почалась, у Kyiv
+часі) з полями `subject`, `date`, `time_start`, `time_end`, `lesson_type`,
+`room`, `teacher`, `starts_in` («через N хв/год/дн»). Pure-функція
+`build_widget_payload(lessons, server_now)` живе у `widget_endpoint.py`,
+роут у `main.py` — тонка обгортка над `query_lessons`. Cache-Control 60s,
+rate-limit 120/min (виділено від /schedule, бо widget поллить частіше).
+
+**Android:** `NextLessonWidgetProvider.kt` (AppWidgetProvider +
+`WidgetFetchWorker` через WorkManager) тягне endpoint кожні 15 хв і після
+кожного запуску додатку, кешує у власні SharedPreferences (НЕ Flutter),
+рендерить `RemoteViews` (предмет + мета-рядок «час • аудиторія • через N»).
+Тап → deep-link `ukrduzt://group/<group>` (відкриває додаток на тій групі).
+`MainActivity.kt` обробляє MethodChannel `ua.edu.kart.schedule/widget`
+(`setWidgetGroup`/`refreshWidget`) — коли користувач обирає групу в додатку,
+нативна сторона записує її у widget-prefs і тригерить refresh+fetch. XML:
+`widget_next_lesson.xml` (layout), `widget_background.xml` (rounded card),
+`next_lesson_widget_info.xml` (provider metadata), `widget_strings.xml`.
+
+**Flutter-бік:** `widget_bridge.dart` — MethodChannel-обгортка
+`publishGroupToWidget(group, {apiBaseUrl})` + `refreshWidget()`, що ковтає
+`PlatformException`/`MissingPluginException` (no-op на iOS/desktop/тестах).
+`ScheduleScreen._onGroupChanged` викликає обидва після персисту групи.
+
+**Workflow:** крок `Wire up the home-screen widget` копіює Kotlin + res/ у
+згенерований Flutter-проєкт, перезаписує `MainActivity.kt`, патчить
+`AndroidManifest.xml` (реєстрація `<receiver>` + metadata), додає
+`kotlin-android` плагін і `androidx.work:work-runtime-ktx:2.9.1` до
+`build.gradle`. Ідемпотентний.
+
+Тести: `tests/test_widget_endpoint.py` — 12 тестів (порожній список,
+today upcoming, skip started, chronological next, starts_in хв/год/дн,
+unparseable date, ISO date, missing subject placeholder, exact-boundary).
+`test/widget_bridge_test.dart` — 6 тестів (setWidgetGroup з/без api_base,
+refreshWidget, ковтання PlatformException/MissingPluginException з обох
+методів).
+
+
 
 | Середовище | Було | Стало |
 |---|---|---|
-| Backend pytest | 47 passed | 55 passed (+1 real-PDF, +7 source-filter) |
-| Flutter test | 18 | 25 (+7 source-toggle) |
-| Dart analyze | 0 errors | 0 errors / 0 warnings |
+| Backend pytest | 47 passed | 91 passed (+1 real-PDF, +7 source-filter, +3 .ics, +3 migration, +5 backup, +2 rate-limit, +2 security, +9 JSON-logging, +12 widget-endpoint) |
+| Flutter test | 18 | 47 (+7 source-toggle, +7 gap/ics-helpers, +6 visibleMeetingUrl/truncateMeetingUrl, +9 deep-link, +6 widget-bridge) |
+| Dart analyze | 0 errors | 0 errors / 0 warnings (потрібен локальний `flutter pub get` для нових плагінів) |
+| Час пари (симуляція) | зсув +2 год на Kyiv пристрої | коректно в усіх 4 випадках + крос-часова стабільність |
 | Docker build | n/a | обидва Dockerfile верифіковано (цілі COPY існують) |
+| .ics фід | n/a | 3 тести: валідний RFC 5545, вимога group/teacher, 404 |
+| Backup/restore | n/a | 5 тестів: no-op, upload, restore-empty, skip-non-empty, prune |
+| Rate-limit | n/a | 2 тести: /sync 5-per-min, /schedule 60-per-min → 429 |
+| Security headers | n/a | 2 тести: headers на 200/4xx, TrustedHost spoofed-Host → 400 |
+| Міграції БД | ad-hoc блок | 3 тести: user_version=2, legacy upgrade, ідемпотентність |
+| JSON-логування | n/a | 9 тестів: формат, extra, exception, request_id, idempotent, LOG_JSON=0, кирилиця |
+| Deep-link парсер | n/a | 9 тестів: scheme/host/decode/trailing-slash/rejections |
+| Widget payload | n/a | 12 тестів: next-lesson selection, starts_in формати, edge cases |
+| Widget bridge | n/a | 6 тестів: setWidgetGroup/refreshWidget, exception swallowing |
+| Zoom-link інлайн | n/a | 6 тестів: visibleMeetingUrl (4) + truncateMeetingUrl (2) |
+

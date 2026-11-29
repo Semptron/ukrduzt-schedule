@@ -572,3 +572,139 @@ def test_schedule_endpoint_source_filter(monkeypatch, _isolated_db):
         r2 = client.get("/api/v1/schedule?group=101-LLG-326")
         assert r2.status_code == 200
         assert r2.json()["items"][0]["source_type"] == "manual"
+
+
+def test_schedule_ics_returns_valid_icalendar(monkeypatch, _isolated_db):
+    """The .ics feed must be a parseable RFC 5545 calendar with one VEVENT per
+    lesson, UTC timestamps, and escaped subject/location."""
+    monkeypatch.setattr(main, "SYNC_TOKEN", None, raising=False)
+    _seed_two_sources()
+    with TestClient(main.app) as client:
+        main._sync_running.clear()
+        resp = client.get("/api/v1/schedule.ics?group=200-АА-з26")
+        assert resp.status_code == 200
+        # Content-Type is text/calendar (not text/plain) so calendar apps
+        # recognize it.
+        assert "text/calendar" in resp.headers.get("content-type", "")
+        body = resp.text
+        assert body.startswith("BEGIN:VCALENDAR")
+        assert body.rstrip().endswith("END:VCALENDAR")
+        # CRLF line endings are mandatory in iCalendar.
+        assert "\r\n" in body
+        # One VEVENT for the single seeded portal lesson of group 200-АА-з26.
+        assert body.count("BEGIN:VEVENT") == 1
+        # Subject appears (escaped if needed; here it's plain Cyrillic).
+        assert "Портальний предмет А" in body
+        # Kyiv 09:00 = 07:00 UTC. Verify the timestamp is UTC-tagged and
+        # shows the converted hour.
+        assert "DTSTART:20261124T070000Z" in body
+        assert "DTEND:20261124T082000Z" in body
+        # Teacher ends up in DESCRIPTION, not SUMMARY.
+        assert "Викладач: Бабенко А. О." in body
+
+
+def test_schedule_ics_requires_group_or_teacher(monkeypatch, _isolated_db):
+    monkeypatch.setattr(main, "SYNC_TOKEN", None, raising=False)
+    with TestClient(main.app) as client:
+        resp = client.get("/api/v1/schedule.ics")
+        assert resp.status_code == 400
+
+
+def test_schedule_ics_404_when_idle_and_empty(monkeypatch, _isolated_db):
+    monkeypatch.setattr(main, "SYNC_TOKEN", None, raising=False)
+    with TestClient(main.app) as client:
+        main._sync_running.clear()
+        resp = client.get("/api/v1/schedule.ics?group=Немає-Такої-Групи-з99")
+        assert resp.status_code == 404
+
+
+def test_sync_rate_limited_after_5_per_minute(monkeypatch, _isolated_db):
+    """slowapi caps /api/v1/sync at 5/min per IP. The 6th call must return
+    429. SYNC_TOKEN is unset so the first five are cheap 200s (no work
+    because _sync_running stays clear after each returns)."""
+    monkeypatch.setattr(main, "SYNC_TOKEN", None, raising=False)
+    # Other tests in the module hit /sync and exhaust the shared in-memory
+    # counter; reset it so this test asserts the actual limit, not residue.
+    main.limiter._storage.reset()
+    with TestClient(main.app) as client:
+        main._sync_running.clear()
+        codes = []
+        for _ in range(6):
+            codes.append(client.post("/api/v1/sync").status_code)
+        # First five allowed (200 or 202), sixth throttled.
+        assert codes[:5] == [200] * 5 or all(c in (200, 202) for c in codes[:5])
+        assert codes[5] == 429
+
+
+def test_schedule_rate_limited_after_60_per_minute(monkeypatch, _isolated_db):
+    """slowapi caps /api/v1/schedule at 60/min per IP. A 61st request must
+    return 429. We use a nonexistent group so each request is a fast 404,
+    which slowapi still counts against the limit."""
+    monkeypatch.setattr(main, "SYNC_TOKEN", None, raising=False)
+    main.limiter._storage.reset()
+    with TestClient(main.app) as client:
+        main._sync_running.clear()
+        throttled = False
+        for _ in range(65):
+            resp = client.get("/api/v1/schedule?group=zzz-no-such-group-99")
+            if resp.status_code == 429:
+                throttled = True
+                break
+        assert throttled, "expected a 429 within 65 requests at 60/min"
+
+
+def test_security_headers_on_every_response():
+    """SecurityHeadersMiddleware must add HSTS / X-Content-Type-Options /
+    X-Frame-Options / Referrer-Policy / CSP to every response, including
+    error responses (so a 404 doesn't ship without them)."""
+    main.limiter._storage.reset()
+    with TestClient(main.app) as client:
+        resp = client.get("/health")
+        assert resp.status_code == 200
+        assert resp.headers["Strict-Transport-Security"].startswith("max-age=31536000")
+        assert resp.headers["X-Content-Type-Options"] == "nosniff"
+        assert resp.headers["X-Frame-Options"] == "DENY"
+        assert resp.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
+        assert "default-src 'self'" in resp.headers["Content-Security-Policy"]
+        # Even an error path must carry the headers. /api/v1/schedule without
+        # group/teacher is a 400 (or 429 if a prior test exhausted the limit,
+        # which reset above prevents).
+        err = client.get("/api/v1/schedule")
+        assert err.status_code in (400, 429)
+        assert err.headers["X-Frame-Options"] == "DENY"
+
+
+def test_trusted_host_rejects_spoofed_host(monkeypatch, _isolated_db):
+    """When ALLOWED_HOSTS is set explicitly, a request whose Host header
+    isn't on the list must be rejected with 400. The middleware is built
+    once at app startup, so we patch the already-built instance's
+    allowed_hosts (Starlette copies the kwarg onto the instance) rather
+    than the module-level list."""
+    with TestClient(main.app) as client:
+        # Walk the middleware stack to find the TrustedHostMiddleware
+        # instance and narrow its allowed_hosts for this test only.
+        th = _find_middleware(main.app, "TrustedHostMiddleware")
+        assert th is not None, "TrustedHostMiddleware not in stack"
+        original = (th.allowed_hosts, th.allow_any)
+        th.allowed_hosts = ["ukrduzt-schedule.onrender.com"]
+        th.allow_any = False
+        try:
+            resp = client.get("/health", headers={"Host": "evil.example"})
+            assert resp.status_code == 400
+            ok = client.get(
+                "/health", headers={"Host": "ukrduzt-schedule.onrender.com"}
+            )
+            assert ok.status_code == 200
+        finally:
+            th.allowed_hosts, th.allow_any = original
+
+
+def _find_middleware(app, cls_name: str):
+    """Walk the nested .app chain of a built FastAPI/Starlette middleware
+    stack and return the first instance whose class name matches, or None."""
+    cur = getattr(app, "middleware_stack", None)
+    while cur is not None:
+        if type(cur).__name__ == cls_name:
+            return cur
+        cur = getattr(cur, "app", None)
+    return None

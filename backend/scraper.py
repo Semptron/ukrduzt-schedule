@@ -235,6 +235,14 @@ def run_sync(force: bool = False) -> dict:
         updated_files += 1
         total_lessons_saved += len(res.lessons)
 
+    # One snapshot per successful sync (not per file) keeps the bucket lean.
+    # No-op when the backup bucket is unconfigured; never blocks the sync.
+    try:
+        import backup
+        backup.backup_database(reason="sync")
+    except Exception as exc:  # noqa: broad — backup must never break sync
+        logger.warning("Post-sync backup failed: %s", exc)
+
     return {
         "found_files": len(urls),
         "updated_files": updated_files,

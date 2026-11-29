@@ -57,11 +57,14 @@ ENV PATH=/home/app/.local/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     TZ=Europe/Kyiv
 
-USER app
+# Entrypoint: fix disk ownership (Render mounts /app/data as root), then drop
+# to the non-root app user before exec'ing uvicorn. See backend/docker-entrypoint.sh.
+COPY --chown=app:app backend/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8000/health || exit 1
 
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

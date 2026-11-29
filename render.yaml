@@ -29,7 +29,32 @@ services:
     domains:
       - ukrduzt-schedule-api.onrender.com
     healthCheckPath: /health
+    # First boot runs a full portal sync (~1 min of PDF downloads) before
+    # /health is fully responsive. Give Render a 5-minute grace period so the
+    # healthcheck does NOT kill the container mid-startup. The Dockerfile
+    # HEALTHCHECK --start-period=20s only covers the Docker-level check;
+    # this covers Render's own deploy-time healthcheck.
+    healthCheckGracePeriodSeconds: 300
     autoDeploy: true
+    # EU region: portal + students are in Ukraine; lowest latency.
+    region: frankfurt
+    # Persistent disk so the SQLite DB (data/schedule.db) survives deploys and
+    # restarts. The Render web-service filesystem is otherwise ephemeral —
+    # without a disk, every redeploy wipes the DB and the parser re-syncs from
+    # scratch on boot (slow + wastes portal bandwidth).
+    #
+    # IMPORTANT: mount at /app/data, NOT /app. A Render disk mounted at /app
+    # would shadow the application code copied by `COPY . .` in the Dockerfile
+    # and the container would fail to find `main:app`. /app/data is the only
+    # directory the app writes to persistently (DB_PATH = data/schedule.db).
+    # The downloads/ dir is just a cache of fetched PDFs — regenerable, so it
+    # can stay ephemeral and re-populate on each sync.
+    disk:
+      name: schedule-data
+      mountPath: /app/data
+      # 1 GB is the smallest disk Render offers. The DB is a few MB; this
+      # leaves years of headroom. Upgrade if you start caching large files.
+      sizeGB: 1
     envVars:
       - key: PYTHONUNBUFFERED
         value: "1"

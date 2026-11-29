@@ -1,11 +1,23 @@
 import 'package:flutter/material.dart';
-import 'api_config.dart' show kApiBaseUrl;
+import 'api_config.dart' show kApiBaseUrl, kInitialGroup;
+import 'deep_link_service.dart';
+import 'error_reporter.dart';
 import 'manual_upload_screen.dart';
 import 'schedule_screen.dart';
 import 'teacher_search_screen.dart';
 
-void main() {
+void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Wire up crash reporting before runApp so startup errors are captured.
+  // When SENTRY_DSN is not compiled in this is a fast no-op; the SDK never
+  // touches the network in dev or tests.
+  await initErrorReporting();
+  bindFlutterErrorSink();
+  // Subscribe to ukrduzt:// deep links (uni_links). Cold-start links set
+  // pendingGroup before the first frame so the schedule opens on the right
+  // group; warm taps update it while the app runs. Safe no-op on desktop and
+  // in tests where the platform channel has no handler.
+  await DeepLinkService.instance.init();
   runApp(const UkrduztCorrespondenceApp());
 }
 
@@ -55,7 +67,11 @@ class _MainShellState extends State<_MainShell> {
     // picking a group on "Розклад" doesn't lose it when they peek at
     // "Викладачі" and come back.
     final pages = [
-      ScheduleScreen(apiBaseUrl: widget.apiBaseUrl),
+      ScheduleScreen(
+        apiBaseUrl: widget.apiBaseUrl,
+        initialGroup: kInitialGroup.isEmpty ? '101-ЛЛГ-з26' : kInitialGroup,
+        deepLinkGroup: DeepLinkService.instance.pendingGroup,
+      ),
       TeacherSearchScreen(
         apiBaseUrl: widget.apiBaseUrl,
         isActive: _index == 1,

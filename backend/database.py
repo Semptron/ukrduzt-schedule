@@ -62,103 +62,141 @@ def _ua_sort_key(text: str) -> tuple:
     return tuple((_UA_ORDER.get(ch, 100 + ord(ch)), ch) for ch in text.lower())
 
 
+def _create_schema(conn: sqlite3.Connection) -> None:
+    """Create all tables and indexes if they don't yet exist.
+
+    Idempotent: every statement uses IF NOT EXISTS, so this is safe to run on
+    a fresh DB (creates everything) and on an existing one (no-op for the
+    tables that are already there). It is the "version 0 → 1" baseline; any
+    further schema evolution happens via _migrate(), one step per version.
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS synced_files (
+            url TEXT PRIMARY KEY,
+            sha256 TEXT NOT NULL,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS lessons (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_url TEXT NOT NULL,
+            date TEXT NOT NULL,
+            group_name TEXT NOT NULL,
+            lesson_number INTEGER NOT NULL,
+            time_start TEXT NOT NULL,
+            time_end TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            room TEXT,
+            lesson_type TEXT,
+            teacher TEXT,
+            meeting_url TEXT,
+            meeting_code TEXT,
+            meeting_password TEXT,
+            raw TEXT NOT NULL,
+            -- 'portal' (scraped) or 'manual' (uploaded by a curator).
+            -- Manual overrides portal for the same (date, group, pair).
+            source_type TEXT NOT NULL DEFAULT 'portal',
+            -- Human-readable name of the source file, shown in the UI.
+            source_name TEXT
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS change_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_url TEXT NOT NULL,
+            added_count INTEGER NOT NULL,
+            removed_count INTEGER NOT NULL,
+            warnings_count INTEGER NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS manual_files (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            original_name TEXT NOT NULL,
+            sha256 TEXT NOT NULL,
+            lesson_count INTEGER NOT NULL DEFAULT 0,
+            warnings_count INTEGER NOT NULL DEFAULT 0,
+            uploaded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            note TEXT
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_lessons_group_date ON lessons(group_name, date)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_lessons_teacher ON lessons(teacher)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_lessons_teacher_date ON lessons(teacher, date)"
+    )
+
+
+def _column_exists(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    """SQLite has no IF NOT EXISTS on ALTER TABLE ADD COLUMN; introspect."""
+    return column in {
+        row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+    }
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Run forward-only schema migrations, tracked by PRAGMA user_version.
+
+    Each ``if version < N`` block brings the DB from N-1 to N. The blocks are
+    idempotent within their step (they check for the column/index before
+    adding) so a partially-applied migration on a crashed process completes
+    cleanly on the next start. New schema changes append a new block here;
+    never edit an existing one.
+
+    Version history:
+      1 — baseline schema (all CREATE TABLE IF NOT EXISTS, handled by
+          _create_schema before _migrate runs).
+      2 — add source_type / source_name to lessons (the columns ship in the
+          baseline CREATE TABLE for new DBs, but pre-existing DBs created
+          before these columns existed need ALTER TABLE), plus the
+          idx_lessons_source_type index that depends on source_type.
+    """
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+
+    if version < 1:
+        conn.execute("PRAGMA user_version = 1")
+        version = 1
+
+    if version < 2:
+        if not _column_exists(conn, "lessons", "source_type"):
+            conn.execute(
+                "ALTER TABLE lessons ADD COLUMN source_type "
+                "TEXT NOT NULL DEFAULT 'portal'"
+            )
+        if not _column_exists(conn, "lessons", "source_name"):
+            conn.execute(
+                "ALTER TABLE lessons ADD COLUMN source_name TEXT"
+            )
+        # The index depends on source_type, so it lives here (after the
+        # ALTER) rather than in _create_schema, which runs on legacy DBs
+        # that don't yet have the column.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_lessons_source_type "
+            "ON lessons(source_type)"
+        )
+        conn.execute("PRAGMA user_version = 2")
+        version = 2
+
+
 def init_db() -> None:
     with get_connection() as conn:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS synced_files (
-                url TEXT PRIMARY KEY,
-                sha256 TEXT NOT NULL,
-                updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS lessons (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                source_url TEXT NOT NULL,
-                date TEXT NOT NULL,
-                group_name TEXT NOT NULL,
-                lesson_number INTEGER NOT NULL,
-                time_start TEXT NOT NULL,
-                time_end TEXT NOT NULL,
-                subject TEXT NOT NULL,
-                room TEXT,
-                lesson_type TEXT,
-                teacher TEXT,
-                meeting_url TEXT,
-                meeting_code TEXT,
-                meeting_password TEXT,
-                raw TEXT NOT NULL,
-                -- 'portal' (scraped) or 'manual' (uploaded by a curator).
-                -- Manual overrides portal for the same (date, group, pair).
-                source_type TEXT NOT NULL DEFAULT 'portal',
-                -- Human-readable name of the source file, shown in the UI.
-                source_name TEXT
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS change_logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                source_url TEXT NOT NULL,
-                added_count INTEGER NOT NULL,
-                removed_count INTEGER NOT NULL,
-                warnings_count INTEGER NOT NULL,
-                created_at TEXT DEFAULT CURRENT_TIMESTAMP
-            )
-            """
-        )
-        # Registry of manually-uploaded files. Each upload gets a stable id;
-        # lessons reference it via source_url = "manual://<id>".
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS manual_files (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                original_name TEXT NOT NULL,
-                sha256 TEXT NOT NULL,
-                lesson_count INTEGER NOT NULL DEFAULT 0,
-                warnings_count INTEGER NOT NULL DEFAULT 0,
-                uploaded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                -- Optional note set by the curator, e.g. "розклад від 24.11".
-                note TEXT
-            )
-            """
-        )
-
-        # --- migration: add source_type / source_name to pre-existing DBs ---
-        # SQLite doesn't support IF NOT EXISTS on ALTER TABLE ADD COLUMN, so
-        # introspect the existing columns first and only add the new ones.
-        existing_cols = {
-            row["name"]
-            for row in conn.execute("PRAGMA table_info(lessons)").fetchall()
-        }
-        if "source_type" not in existing_cols:
-            conn.execute(
-                "ALTER TABLE lessons ADD COLUMN source_type TEXT NOT NULL DEFAULT 'portal'"
-            )
-        if "source_name" not in existing_cols:
-            conn.execute("ALTER TABLE lessons ADD COLUMN source_name TEXT")
-
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_lessons_group_date ON lessons(group_name, date)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_lessons_teacher ON lessons(teacher)"
-        )
-        # Composite index helps the teacher + date query path used by the
-        # /api/v1/schedule?teacher=...&date=... client requests.
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_lessons_teacher_date ON lessons(teacher, date)"
-        )
-        # Speed up "manual overrides portal" dedup in query_lessons.
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_lessons_source_type ON lessons(source_type)"
-        )
+        _create_schema(conn)
+        _migrate(conn)
         conn.commit()
-
 
 def get_file_hash(url: str) -> str | None:
     with get_connection() as conn:

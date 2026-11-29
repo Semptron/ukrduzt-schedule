@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AppWidget provider metadata. minWidth/minHeight target a 2x2 launcher
+     cell; targetCellVersion lets Android 12+ size in cells directly.
+     updatePeriodMillis is the documented floor of 30 min; the WorkManager
+     periodic job fetches more often (15 min) and calls refreshAll to redraw. -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="180dp"
+    android:minHeight="100dp"
+    android:targetCellWidth="2"
+    android:targetCellHeight="2"
+    android:updatePeriodMillis="1800000"
+    android:initialLayout="@layout/widget_next_lesson"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen"
+    android:previewLayout="@layout/widget_next_lesson"
+    android:description="@string/widget_description" />
