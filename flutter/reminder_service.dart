@@ -2,9 +2,9 @@
 //
 // DESIGN
 // - A standalone service so the screen stays a pure widget: the screen calls
-//   ReminderService.instance.scheduleOne(...) on refresh and cancelAll() on
-//   source switch.
-// - Notifications are scheduled in the Europe/Kyiv zone (TZDateTime) so a
+//   ReminderService.instance.scheduleDay(lessons, leadMinutes) on refresh and
+//   cancelAll() on source switch.
+// - Notifications are scheduled in the Europe/Kyiv zone (TZ.DateTime) so a
 //   student abroad with a device in another timezone still gets the reminder
 //   at the right Kyiv wallclock moment.
 // - Lesson times from schedule_screen come as "Kyiv wallclock tagged UTC"
@@ -25,6 +25,7 @@
 //     android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />
 
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/data/latest_all.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
@@ -43,10 +44,12 @@ class ReminderService {
   Future<void> init() async {
     if (_initialized) return;
     tz_data.initializeTimeZones();
+    // Ensure Europe/Kyiv is known (present in latest_all). Fallback to UTC if
+    // somehow missing — better a slightly-off reminder than a crash.
     try {
       tz.getLocation('Europe/Kyiv');
     } catch (_) {
-      // Fallback handled in _kyivMoment.
+      // ignore; getLocation throws if not found — we fall back below.
     }
     const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
     const iosInit = DarwinInitializationSettings(
@@ -74,12 +77,11 @@ class ReminderService {
     final ios = _plugin.resolvePlatformSpecificImplementation<
         IOSFlutterLocalNotificationsPlugin>();
     if (ios != null) {
-      final granted = await ios.requestPermissions(
+      return await ios.requestPermissions(
         alert: true,
         badge: true,
         sound: true,
       );
-      return granted ?? false;
     }
     return true;
   }
@@ -131,16 +133,15 @@ class ReminderService {
       'За $leadMinutes хв • $lessonNumber пара',
       '$subject$roomPart$teacherPart',
       fireAt,
-      const NotificationDetails(
-        android: AndroidNotificationDetails(
-          'ukrduzt_lesson_reminder',
-          'Нагадування про пару',
-          channelDescription: 'Сповіщення за N хвилин до початку пари',
-          importance: Importance.high,
-          priority: Priority.high,
-        ),
-        iOS: DarwinNotificationDetails(),
+      const AndroidNotificationDetails(
+        'ukrduzt_lesson_reminder',
+        'Нагадування про пару',
+        channelDescription: 'Сповіщення за N хвилин до початку пари',
+        importance: Importance.high,
+        priority: Priority.high,
+        smallIcon: '@mipmap/ic_launcher',
       ),
+      const DarwinNotificationDetails(),
       androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
       uiLocalNotificationDateInterpretation:
           UILocalNotificationDateInterpretation.absoluteTime,

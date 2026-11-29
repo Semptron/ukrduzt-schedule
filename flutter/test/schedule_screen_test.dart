@@ -1,36 +1,15 @@
+// Unit tests for the pure (non-widget) helpers in schedule_screen.dart.
+//
+// These do not require a running device or network — they exercise the JSON
+// parsing, teacher-display filter and key builders that the UI relies on.
+// The build-apk workflow copies this file into ukrduzt_app/test/ so it runs
+// alongside the smoke test on CI.
+
 import 'package:flutter_test/flutter_test.dart';
+
+// The CI copies everything under flutter/ into lib/, so we import the
+// schedule_screen as if it were a library. These helpers are all top-level.
 import 'package:ukrduzt_app/schedule_screen.dart';
-
-int? _calcGapMinutes(String dateDdMmYyyy, String prevEnd, String currStart) {
-  final partsDate = dateDdMmYyyy.trim().split('.');
-  if (partsDate.length != 3) return null;
-  final d = int.tryParse(partsDate[0]);
-  final m = int.tryParse(partsDate[1]);
-  final y = int.tryParse(partsDate[2]);
-  if (d == null || m == null || y == null) return null;
-  if (m < 1 || m > 12 || d < 1 || d > 31) return null;
-
-  DateTime? at(String hhmm) {
-    final parts = hhmm.split(':');
-    if (parts.length != 2) return null;
-    final h = int.tryParse(parts[0]);
-    final min = int.tryParse(parts[1]);
-    if (h == null || min == null) return null;
-    return DateTime(y, m, d, h, min);
-  }
-
-  final e = at(prevEnd);
-  final s = at(currStart);
-  if (e == null || s == null) return null;
-  return s.difference(e).inMinutes;
-}
-
-String _formatKyivAsUtcIcs(DateTime kyivWallclock) {
-  final utc = kyivWallclock.subtract(const Duration(hours: 2));
-  String two(int v) => v.toString().padLeft(2, '0');
-  return '${utc.year.toString().padLeft(4, '0')}${two(utc.month)}${two(utc.day)}T'
-      '${two(utc.hour)}${two(utc.minute)}${two(utc.second)}Z';
-}
 
 void main() {
   group('LessonModel.fromJson', () {
@@ -71,6 +50,7 @@ void main() {
         'subject': 'Фізика',
       });
       expect(m.lessonNumber, 5);
+      // Falls back to the bell table when time_start/end are missing.
       expect(m.timeStart, '15:10');
       expect(m.timeEnd, '16:30');
     });
@@ -219,39 +199,42 @@ void main() {
     });
   });
 
-  group('gap minutes calculation', () {
+  group('_gapMinutes', () {
     test('positive gap when start is after end', () {
-      expect(_calcGapMinutes('24.11.2026', '10:20', '12:00'), 100);
+      // prevEnd 10:20 → currStart 12:00 = 100 min.
+      expect(_gapMinutes('24.11.2026', '10:20', '12:00'), 100);
     });
 
     test('zero gap when contiguous lessons', () {
-      expect(_calcGapMinutes('24.11.2026', '10:20', '10:20'), 0);
+      expect(_gapMinutes('24.11.2026', '10:20', '10:20'), 0);
     });
 
     test('null when time is unparseable', () {
-      expect(_calcGapMinutes('24.11.2026', '10:20', 'noon'), isNull);
-      expect(_calcGapMinutes('24.11.2026', 'bad', '12:00'), isNull);
+      expect(_gapMinutes('24.11.2026', '10:20', 'noon'), isNull);
+      expect(_gapMinutes('24.11.2026', 'bad', '12:00'), isNull);
     });
 
     test('null when date is malformed', () {
-      expect(_calcGapMinutes('not-a-date', '10:20', '12:00'), isNull);
+      expect(_gapMinutes('not-a-date', '10:20', '12:00'), isNull);
     });
   });
 
-  group('ics UTC formatting', () {
+  group('_icsFormatUtc', () {
     test('subtracts Kyiv +2h and emits UTC Z timestamp', () {
+      // Kyiv wallclock 12:00 → 10:00 UTC.
       final dt = DateTime(2026, 11, 24, 12, 0);
-      expect(_formatKyivAsUtcIcs(dt), '20261124T100000Z');
+      expect(_icsFormatUtc(dt), '20261124T100000Z');
     });
 
     test('crosses midnight correctly', () {
+      // Kyiv 01:30 → previous day 23:30 UTC.
       final dt = DateTime(2026, 11, 24, 1, 30);
-      expect(_formatKyivAsUtcIcs(dt), '20261123T233000Z');
+      expect(_icsFormatUtc(dt), '20261123T233000Z');
     });
 
     test('pads single-digit fields', () {
       final dt = DateTime(2026, 1, 5, 9, 7);
-      expect(_formatKyivAsUtcIcs(dt), '20260105T070700Z');
+      expect(_icsFormatUtc(dt), '20260105T070700Z');
     });
   });
 }
