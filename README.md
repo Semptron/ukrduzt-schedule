@@ -16,8 +16,8 @@ flutter/   — dart-джерела додатку (CI збирає з них ukr
 
 ```bash
 cd backend
-pip install -r requirements.txt
-python -m pytest tests/ -v            # 40 тестів
+pip install -r requirements-dev.txt
+python -m pytest tests/ -v            # 91 тест
 uvicorn main:app --reload              # http://localhost:8000/docs
 ```
 
@@ -37,31 +37,25 @@ mkdir -p data downloads && sudo chown -R 10001:10001 data downloads
 
 ## Деплой на Render
 
-У репозиторії є `render.yaml` (Blueprint) з `rootDir: backend/`. Render читає
-цей файл на корені й використовує `rootDir` як **build context** для
-`backend/Dockerfile` — саме це потрібно, бо `Dockerfile` і `requirements.txt`
-лежать у `backend/`, а не в корені.
+Сервіс типу **Web Service → Docker**. Налаштування в дашборді
+(*Settings → Build & Deploy*), усі шляхи відносно Root Directory:
 
-### Якщо бачите помилку `"/requirements.txt": not found`
+| Поле | Значення |
+|---|---|
+| Root Directory | `backend` |
+| Dockerfile Path | `backend/` `./Dockerfile` |
+| Docker Build Context Directory | `backend/` `.` |
+| Docker Command | *(порожньо — запуск робить `docker-entrypoint.sh`)* |
+| Health Check Path | `/health` |
 
-Це означає, що Render бере контекстом **корінь репозиторію**, а не `backend/`.
-Типові причини та виправлення (будь-яке з них підходить, краще перше):
+Порт слухається з `$PORT`, який Render задає сам — вручну нічого не треба.
+Замість ручних налаштувань можна створити сервіс через **Blueprint** з
+`render.yaml` у корені репозиторію (там те саме).
 
-1. **Залиште сервіс як є і дайте Render перечитати `render.yaml`.** У дашборді:
-   *Manual Deploy → Deploy latest commit*, або пушніть коміт із `render.yaml`.
-   `rootDir: backend/` у коді має пріоритет над полем *Root Directory* у
-   дашборді й застосовується на кожному деплої — навіть після ручного
-   «Base directory updated».
-2. **У дашборді: Service → Settings → *Root Directory* = `backend/`** (без
-   слешу в кінці), потім *Save* → *Manual Deploy*. Це ручний дубль до `render.yaml`.
-3. **Якщо з будь-якої причини контекстом лишається корінь** — є запасний
-   кореневий `Dockerfile` + кореневий `requirements.txt` (копія `backend/`).
-   Тоді *Dockerfile Path* у дашборді = `Dockerfile` (корінь) — і збірка теж
-   проходить, бо цей Dockerfile робить `COPY backend/requirements.txt` та
-   `COPY backend/ .`.
-
-Рекомендований шлях — `render.yaml` (версіонований, не залежить від
-налаштувань дашборду). Запасний `Dockerfile` лишено як страхову сітку.
+На плані `free` Render не дає persistent disk, тож SQLite-база
+відновлюється з порталу при кожному старті (~1 хв). Щоб база жила між
+деплоями — план `starter` + диск, змонтований у `/app/data` (див. коментар у
+`render.yaml`).
 
 ### Змінні середовища
 

@@ -34,13 +34,13 @@ jobs:
         with:
           python-version: '3.12'
           cache: 'pip'
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: backend/requirements*.txt
 
       - name: Install dependencies
         working-directory: backend
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements-dev.txt
 
       - name: Compile all modules
         working-directory: backend
@@ -52,7 +52,6 @@ jobs:
         # The XML is small and useful for trend graphs; the HTML is uploaded
         # as an artifact for browsing failures.
         run: |
-          pip install --quiet pytest-cov
           python -m pytest tests/ -v --tb=short \
             --cov=. --cov-report=xml:coverage.xml --cov-report=html:htmlcov
 

@@ -1,7 +1,13 @@
+<<<<<<< Updated upstream
+=======
+# Render Blueprint: https://render.com/docs/blueprint-spec
+# dockerfilePath and dockerContext are relative to rootDir.
+>>>>>>> Stashed changes
 services:
   - type: web
     name: ukrduzt-schedule-api
     runtime: docker
+<<<<<<< Updated upstream
     rootDir: backend/
     dockerfilePath: ./Dockerfile
     dockerContext: .
@@ -26,3 +32,24 @@ services:
         value: "3600"
       # - key: SYNC_TOKEN
       #   sync: false
+=======
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
+    region: frankfurt
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: SYNC_INTERVAL_SECONDS
+        value: "3600"
+      - key: SYNC_TOKEN
+        generateValue: true
+    # A persistent disk keeps data/schedule.db between deploys, but Render only
+    # allows disks on paid plans. On "free" the DB is rebuilt from the portal on
+    # every start. To enable it, switch plan to "starter" and uncomment:
+    # disk:
+    #   name: schedule-data
+    #   mountPath: /app/data
+    #   sizeGB: 1
+>>>>>>> Stashed changes

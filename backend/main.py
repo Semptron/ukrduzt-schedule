@@ -17,7 +17,6 @@ Concurrency model:
   while the database is being rebuilt.
 """
 
-from __future__ import annotations
 
 import asyncio
 import io
