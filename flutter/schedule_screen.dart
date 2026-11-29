@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -293,7 +292,7 @@ DateTime _dateOnly(DateTime dt) => DateTime(dt.year, dt.month, dt.day);
 /// Minutes between two "HH:MM" times on the same "dd.MM.yyyy" day. Returns
 /// null if either time is unparseable. Top-level so it is unit-testable
 /// without pumping a widget.
-int? _gapMinutes(String dateDdMmYyyy, String prevEnd, String currStart) {
+int? gapMinutes(String dateDdMmYyyy, String prevEnd, String currStart) {
   final base = _tryParseDdMmYyyy(dateDdMmYyyy);
   if (base == null) return null;
   DateTime? at(String hhmm) {
@@ -313,7 +312,7 @@ int? _gapMinutes(String dateDdMmYyyy, String prevEnd, String currStart) {
 /// Format a naive Kyiv-local DateTime as an UTC iCalendar timestamp (Z),
 /// subtracting the fixed +2h Kyiv offset (UA has no DST since 2014). Used by
 /// the .ics export; top-level for unit tests.
-String _icsFormatUtc(DateTime kyivWallclock) {
+String icsFormatUtc(DateTime kyivWallclock) {
   final utc = kyivWallclock.subtract(const Duration(hours: 2));
   String two(int v) => v.toString().padLeft(2, '0');
   return '${utc.year.toString().padLeft(4, '0')}${two(utc.month)}${two(utc.day)}T'
@@ -1190,7 +1189,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
 
     for (final l in lessons) {
       // Build a naive Kyiv-local datetime from the date + hhmm so the
-      // top-level _icsFormatUtc (which subtracts the +2h offset) gets the
+      // top-level icsFormatUtc (which subtracts the +2h offset) gets the
       // right wallclock to convert.
       final base = _tryParseDdMmYyyy(l.date);
       if (base == null) continue;
@@ -1220,8 +1219,8 @@ class _ScheduleScreenState extends State<ScheduleScreen>
         ..writeln('BEGIN:VEVENT')
         ..writeln('UID:ukrduzt-${l.date}-${l.lessonNumber}-$_selectedGroup@ukrduzt')
         ..writeln('DTSTAMP:$stamp')
-        ..writeln('DTSTART:${_icsFormatUtc(start)}')
-        ..writeln('DTEND:${_icsFormatUtc(end)}')
+        ..writeln('DTSTART:${icsFormatUtc(start)}')
+        ..writeln('DTEND:${icsFormatUtc(end)}')
         ..writeln('SUMMARY:${esc(l.subject)}$typeSuffix')
         ..writeln('LOCATION:${esc(loc)}')
         ..writeln('DESCRIPTION:${esc(descParts.join(' / '))}')
@@ -1491,12 +1490,12 @@ class _ScheduleScreenState extends State<ScheduleScreen>
   /// when the gap on the same day exceeds 30 min, otherwise null. Only shown in
   /// single-day view: in "all days" mode lessons are cross-date sorted and an
   /// overnight gap would falsely look like a break.
-  Widget? _buildGapWidget(int index) {
+  Widget? _buildGapWidget(List<LessonModel> visibleLessons, int index) {
     if (_showAllDates || index == 0) return null;
     final prev = visibleLessons[index - 1];
     final curr = visibleLessons[index];
     if (prev.date.trim() != curr.date.trim()) return null;
-    final gap = _gapMinutes(curr.date, prev.timeEnd, curr.timeStart);
+    final gap = gapMinutes(curr.date, prev.timeEnd, curr.timeStart);
     if (gap == null || gap < 30) return null;
     final h = gap ~/ 60;
     final m = gap % 60;
@@ -1700,7 +1699,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                     ),
                     const SizedBox(height: 6),
                     LinearProgressIndicator(value: _lessonProgress(featuredLesson)),
-                    if (_buildMeetingLinkWidget(featuredLesson) case final linkWidget)
+                    if (_buildMeetingLinkWidget(featuredLesson) case final Widget linkWidget)
                       linkWidget,
                     if (_getZoomConfig(featuredLesson) != null) ...[
                       const SizedBox(height: 6),
@@ -1877,7 +1876,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                               // single-day view (_showAllDates == false): in
                               // "all days" mode lessons are sorted across dates
                               // and an overnight gap is not a real break.
-                              final gapWidget = _buildGapWidget(index);
+                              final gapWidget = _buildGapWidget(visibleLessons, index);
 
                               return Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1902,7 +1901,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                         '${item.date} \u2022 ${metaParts.join(' \u2022 ')}',
                                         style: const TextStyle(fontSize: 12.5),
                                       ),
-                                      if (_buildMeetingLinkWidget(item) case final linkWidget)
+                                      if (_buildMeetingLinkWidget(item) case final Widget linkWidget)
                                         linkWidget,
                                       const SizedBox(height: 2),
                                       Text(

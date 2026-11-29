@@ -9,6 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ukrduzt_app/widget_bridge.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   // The bridge talks over this channel; bind a mock handler for the duration
   // of each test and capture what the bridge sends.
   const channel = MethodChannel('ua.edu.kart.schedule/widget');

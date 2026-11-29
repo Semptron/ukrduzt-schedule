@@ -199,42 +199,42 @@ void main() {
     });
   });
 
-  group('_gapMinutes', () {
+  group('gapMinutes', () {
     test('positive gap when start is after end', () {
       // prevEnd 10:20 → currStart 12:00 = 100 min.
-      expect(_gapMinutes('24.11.2026', '10:20', '12:00'), 100);
+      expect(gapMinutes('24.11.2026', '10:20', '12:00'), 100);
     });
 
     test('zero gap when contiguous lessons', () {
-      expect(_gapMinutes('24.11.2026', '10:20', '10:20'), 0);
+      expect(gapMinutes('24.11.2026', '10:20', '10:20'), 0);
     });
 
     test('null when time is unparseable', () {
-      expect(_gapMinutes('24.11.2026', '10:20', 'noon'), isNull);
-      expect(_gapMinutes('24.11.2026', 'bad', '12:00'), isNull);
+      expect(gapMinutes('24.11.2026', '10:20', 'noon'), isNull);
+      expect(gapMinutes('24.11.2026', 'bad', '12:00'), isNull);
     });
 
     test('null when date is malformed', () {
-      expect(_gapMinutes('not-a-date', '10:20', '12:00'), isNull);
+      expect(gapMinutes('not-a-date', '10:20', '12:00'), isNull);
     });
   });
 
-  group('_icsFormatUtc', () {
+  group('icsFormatUtc', () {
     test('subtracts Kyiv +2h and emits UTC Z timestamp', () {
       // Kyiv wallclock 12:00 → 10:00 UTC.
       final dt = DateTime(2026, 11, 24, 12, 0);
-      expect(_icsFormatUtc(dt), '20261124T100000Z');
+      expect(icsFormatUtc(dt), '20261124T100000Z');
     });
 
     test('crosses midnight correctly', () {
       // Kyiv 01:30 → previous day 23:30 UTC.
       final dt = DateTime(2026, 11, 24, 1, 30);
-      expect(_icsFormatUtc(dt), '20261123T233000Z');
+      expect(icsFormatUtc(dt), '20261123T233000Z');
     });
 
     test('pads single-digit fields', () {
       final dt = DateTime(2026, 1, 5, 9, 7);
-      expect(_icsFormatUtc(dt), '20260105T070700Z');
+      expect(icsFormatUtc(dt), '20260105T070700Z');
     });
   });
 }

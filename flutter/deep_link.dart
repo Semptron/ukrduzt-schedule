@@ -1,3 +1,5 @@
+library;
+
 /// Deep-link handling for the ukrduzt:// URI scheme.
 ///
 /// The app registers an Android intent filter for `ukrduzt://group/<id>` so
@@ -51,7 +53,9 @@ ParsedDeepLink? parseDeepLink(String rawUri) {
   final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
   if (segments.isEmpty) return null;
   // Only single-segment group ids are supported; ignore deeper paths.
-  final decoded = Uri.decodeComponent(segments.first).trim();
+  // Uri.pathSegments are already percent-decoded; decoding again would throw
+  // on raw Cyrillic or a literal '%'.
+  final decoded = segments.first.trim();
   if (decoded.isEmpty) return null;
   return ParsedDeepLink(target: DeepLinkTarget.group, value: decoded);
 }

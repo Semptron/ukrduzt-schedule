@@ -25,7 +25,6 @@
 //     android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />
 
 import 'dart:async';
-import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/data/latest_all.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
@@ -77,11 +76,12 @@ class ReminderService {
     final ios = _plugin.resolvePlatformSpecificImplementation<
         IOSFlutterLocalNotificationsPlugin>();
     if (ios != null) {
-      return await ios.requestPermissions(
+      final granted = await ios.requestPermissions(
         alert: true,
         badge: true,
         sound: true,
       );
+      return granted ?? false;
     }
     return true;
   }
@@ -133,15 +133,17 @@ class ReminderService {
       'За $leadMinutes хв • $lessonNumber пара',
       '$subject$roomPart$teacherPart',
       fireAt,
-      const AndroidNotificationDetails(
-        'ukrduzt_lesson_reminder',
-        'Нагадування про пару',
-        channelDescription: 'Сповіщення за N хвилин до початку пари',
-        importance: Importance.high,
-        priority: Priority.high,
-        smallIcon: '@mipmap/ic_launcher',
+      const NotificationDetails(
+        android: AndroidNotificationDetails(
+          'ukrduzt_lesson_reminder',
+          'Нагадування про пару',
+          channelDescription: 'Сповіщення за N хвилин до початку пари',
+          importance: Importance.high,
+          priority: Priority.high,
+          icon: '@mipmap/ic_launcher',
+        ),
+        iOS: DarwinNotificationDetails(),
       ),
-      const DarwinNotificationDetails(),
       androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
       uiLocalNotificationDateInterpretation:
           UILocalNotificationDateInterpretation.absoluteTime,

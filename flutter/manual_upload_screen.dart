@@ -386,11 +386,11 @@ class _ManualUploadScreenState extends State<ManualUploadScreen> {
   Widget _tokenField() {
     return TextField(
       controller: _tokenController,
-      decoration: InputDecoration(
+      decoration: const InputDecoration(
         labelText: 'X-Sync-Token (необов\'язково)',
         hintText: 'лише якщо на сервері встановлено SYNC_TOKEN',
-        border: const OutlineInputBorder(),
-        prefixIcon: const Icon(Icons.vpn_key_outlined),
+        border: OutlineInputBorder(),
+        prefixIcon: Icon(Icons.vpn_key_outlined),
       ),
       onChanged: (_) => setState(() => _statusMessage = null),
     );
@@ -399,11 +399,11 @@ class _ManualUploadScreenState extends State<ManualUploadScreen> {
   Widget _noteField() {
     return TextField(
       controller: _noteController,
-      decoration: InputDecoration(
+      decoration: const InputDecoration(
         labelText: 'Помітка (необов\'язково)',
         hintText: 'напр. «розклад від куратора 24.11»',
-        border: const OutlineInputBorder(),
-        prefixIcon: const Icon(Icons.note_outlined),
+        border: OutlineInputBorder(),
+        prefixIcon: Icon(Icons.note_outlined),
       ),
     );
   }

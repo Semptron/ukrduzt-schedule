@@ -3,6 +3,9 @@
 
 FROM python:3.12-slim AS builder
 WORKDIR /app
+ENV PIP_ROOT_USER_ACTION=ignore \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_WARN_SCRIPT_LOCATION=1
 COPY requirements.txt .
 RUN pip install --no-cache-dir --user -r requirements.txt
 
