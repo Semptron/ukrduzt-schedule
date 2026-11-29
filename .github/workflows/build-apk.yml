@@ -41,9 +41,9 @@ jobs:
             ~/.gradle/wrapper
             ukrduzt_app/.dart_tool
             ukrduzt_app/build
-          key: ${{ runner.os }}-gradle-pub-v8-${{ hashFiles('.github/workflows/build-apk.yml', 'flutter/**', '**/pubspec.yaml') }}
+          key: ${{ runner.os }}-gradle-pub-v9-${{ hashFiles('.github/workflows/build-apk.yml', 'flutter/**', '**/pubspec.yaml') }}
           restore-keys: |
-            ${{ runner.os }}-gradle-pub-v8-
+            ${{ runner.os }}-gradle-pub-v9-
 
       - name: Create Flutter project and copy app files
         run: |
@@ -186,11 +186,37 @@ jobs:
                       1,
                   )
               kt_path.write_text(txt, encoding="utf-8")
-          PY
 
-          python3 - <<'PY'
-          import re
-          from pathlib import Path
+          app_gradle = Path("ukrduzt_app/android/app/build.gradle")
+          gradle = app_gradle.read_text(encoding="utf-8")
+          if re.search(r'\bnamespace\s+["\'][^"\']+["\']', gradle):
+              gradle = re.sub(
+                  r'\bnamespace\s+["\'][^"\']+["\']',
+                  'namespace "ua.edu.kart.schedule"',
+                  gradle,
+                  count=1,
+              )
+          else:
+              gradle = re.sub(
+                  r'(android\s*\{)',
+                  r'\1\n    namespace "ua.edu.kart.schedule"',
+                  gradle,
+                  count=1,
+              )
+
+          work_dep = "    implementation 'androidx.work:work-runtime-ktx:2.9.1'"
+          if "work-runtime-ktx" not in gradle:
+              if re.search(r"dependencies\s*\{", gradle):
+                  gradle = re.sub(
+                      r"(dependencies\s*\{)",
+                      r"\1\n" + work_dep,
+                      gradle,
+                      count=1,
+                  )
+              else:
+                  gradle += "\ndependencies {\n" + work_dep + "\n}\n"
+
+          app_gradle.write_text(gradle, encoding="utf-8")
 
           manifest = Path("ukrduzt_app/android/app/src/main/AndroidManifest.xml")
           text = manifest.read_text(encoding="utf-8")
@@ -214,23 +240,6 @@ jobs:
                   raise RuntimeError("</application> tag not found")
               text = text.replace("</application>", receiver + "</application>", 1)
               manifest.write_text(text, encoding="utf-8")
-
-          app_gradle = Path("ukrduzt_app/android/app/build.gradle")
-          gradle = app_gradle.read_text(encoding="utf-8")
-
-          work_dep = "    implementation 'androidx.work:work-runtime-ktx:2.9.1'"
-          if "work-runtime-ktx" not in gradle:
-              if re.search(r"dependencies\s*\{", gradle):
-                  gradle = re.sub(
-                      r"(dependencies\s*\{)",
-                      r"\1\n" + work_dep,
-                      gradle,
-                      count=1,
-                  )
-              else:
-                  gradle += "\ndependencies {\n" + work_dep + "\n}\n"
-
-          app_gradle.write_text(gradle, encoding="utf-8")
           PY
 
       - name: Configure Gradle subprojects fallback for legacy plugins
