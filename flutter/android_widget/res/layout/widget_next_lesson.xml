@@ -1,17 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  Layout for the "наступна пара" home-screen widget.
-  Two text views on a rounded card: a bold subject line and a smaller meta
-  line (time • room • starts-in). The whole root gets the click pending intent.
-  Sizes use sp/dp so the widget scales with the device's font and density.
--->
 <LinearLayout
     xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:gravity="center_vertical"
     android:orientation="vertical"
-    android:padding="12dp"
+    android:padding="16dp"
     android:background="@drawable/widget_background">
 
     <TextView
@@ -19,7 +14,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:textStyle="bold"
-        android:textSize="15sp"
+        android:textSize="16sp"
         android:textColor="#FFFFFF"
         android:maxLines="2"
         android:ellipsize="end"
@@ -29,9 +24,9 @@
         android:id="@+id/widget_meta"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:textSize="12sp"
-        android:textColor="#E0FFFFFF"
+        android:layout_marginTop="6dp"
+        android:textSize="13sp"
+        android:textColor="#E6FFFFFF"
         android:maxLines="2"
         android:ellipsize="end"
         android:text="10:00–11:20 • 2.123 • через 15 хв" />
