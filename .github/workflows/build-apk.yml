@@ -41,26 +41,22 @@ jobs:
             ~/.gradle/wrapper
             ukrduzt_app/.dart_tool
             ukrduzt_app/build
-          key: ${{ runner.os }}-gradle-pub-v3-${{ hashFiles('.github/workflows/build-apk.yml', 'flutter/**', '**/pubspec.yaml') }}
+          key: ${{ runner.os }}-gradle-pub-v4-${{ hashFiles('.github/workflows/build-apk.yml', 'flutter/**', '**/pubspec.yaml') }}
           restore-keys: |
-            ${{ runner.os }}-gradle-pub-v3-
+            ${{ runner.os }}-gradle-pub-v4-
 
       - name: Create Flutter project and copy app files
         run: |
           set -e
+          rm -rf ukrduzt_app
           flutter create --org ua.edu.kart.schedule ukrduzt_app
           rm -rf ukrduzt_app/test/*
           rm -rf ukrduzt_app/lib/*
-          # Copy the dart sources from flutter/ into lib/ (excluding the test/ dir,
-          # which contains the unit tests and must land in ukrduzt_app/test/).
           for f in flutter/*.dart; do
             cp "$f" ukrduzt_app/lib/
           done
-          # Unit tests exercise the pure helpers (LessonModel.fromJson etc.)
-          # and run on CI alongside the smoke test below.
           mkdir -p ukrduzt_app/test
           cp -r flutter/test/. ukrduzt_app/test/
-          # Keep the smoke test as a final "the whole app builds" guard.
           cat > ukrduzt_app/test/app_smoke_test.dart <<'EOF'
           import 'package:flutter_test/flutter_test.dart';
           import 'package:ukrduzt_app/main.dart';
@@ -137,7 +133,6 @@ jobs:
       - name: Register ukrduzt:// deep link in AndroidManifest.xml
         run: |
           python3 - <<'PY'
-          import re
           from pathlib import Path
 
           manifest = Path("ukrduzt_app/android/app/src/main/AndroidManifest.xml")
@@ -203,7 +198,6 @@ jobs:
               text = text.replace("</application>", receiver + "</application>", 1)
               manifest.write_text(text, encoding="utf-8")
 
-          # Add work-runtime dependency safely (without mutating plugins/android blocks).
           app_gradle = Path("ukrduzt_app/android/app/build.gradle")
           gradle = app_gradle.read_text(encoding="utf-8")
 
@@ -230,26 +224,37 @@ jobs:
           root_gradle = Path("ukrduzt_app/android/build.gradle")
           text = root_gradle.read_text(encoding="utf-8")
 
+          # In Flutter 3.24+, root build.gradle may already be evaluated when
+          # subprojects are configured, so calling afterEvaluate from root can
+          # fail with "Cannot run Project.afterEvaluate when project is already evaluated".
+          # Instead, configure Android library subprojects directly without afterEvaluate.
           fallback = '''
-          subprojects {
-              afterEvaluate { project ->
-                  if (project.hasProperty("android")) {
-                      project.android {
-                          if (!hasProperty("compileSdkVersion") || compileSdkVersion == null) {
-                              compileSdkVersion 34
-                          }
+          subprojects { sub ->
+              sub.plugins.withId("com.android.library") {
+                  def androidExt = sub.extensions.findByName("android")
+                  if (androidExt != null) {
+                      if (!androidExt.hasProperty("compileSdkVersion") || androidExt.compileSdkVersion == null) {
+                          androidExt.compileSdkVersion = 34
+                      }
+                      if (!androidExt.ext.has("flutter")) {
+                          androidExt.ext.set("flutter", [
+                              compileSdkVersion: 34,
+                              minSdkVersion: 21,
+                              targetSdkVersion: 34,
+                              ndkVersion: ""
+                          ])
                       }
                   }
               }
           }
-          '''
+          '''.strip()
 
-          if "compileSdkVersion 34" not in text:
+          if "sub.plugins.withId("com.android.library")" not in text:
               marker = 'tasks.register("clean", Delete)'
               if marker in text:
-                  text = text.replace(marker, fallback.strip() + "\n\n" + marker, 1)
+                  text = text.replace(marker, fallback + "\n\n" + marker, 1)
               else:
-                  text += "\n" + fallback.strip() + "\n"
+                  text += "\n" + fallback + "\n"
               root_gradle.write_text(text, encoding="utf-8")
           PY
 
