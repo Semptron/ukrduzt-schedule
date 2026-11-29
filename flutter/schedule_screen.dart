@@ -1151,4 +1151,944 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       return;
     }
 
-    final text = _formatDayForTelegram(
+    final text = _formatDayForTelegram(dateStr, dayLessons);
+    try {
+      await Share.share(text);
+    } catch (e, st) {
+      await reportException(e, stackTrace: st, hints: {'where': 'shareTelegram'});
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Не вдалося відкрити меню надсилання: $e')),
+      );
+    }
+  }
+
+  String _buildIcs(List<LessonModel> lessons) {
+    String esc(String s) => s
+        .replaceAll(r'\', r'\\')
+        .replaceAll(';', r'\;')
+        .replaceAll(',', r'\,')
+        .replaceAll('\n', r'\n');
+    String fmtUtc(DateTime dt) =>
+        '${dt.year.toString().padLeft(4, '0')}${dt.month.toString().padLeft(2, '0')}${dt.day.toString().padLeft(2, '0')}T${dt.hour.toString().padLeft(2, '0')}${dt.minute.toString().padLeft(2, '0')}${dt.second.toString().padLeft(2, '0')}Z';
+    final now = DateTime.timestamp().toUtc();
+    final stamp = fmtUtc(now);
+
+    final buf = StringBuffer()
+      ..writeln('BEGIN:VCALENDAR')
+      ..writeln('VERSION:2.0')
+      ..writeln('PRODID:-//ukrduzt//schedule//UK')
+      ..writeln('CALSCALE:GREGORIAN')
+      ..writeln('METHOD:PUBLISH');
+
+    for (final l in lessons) {
+      final base = _tryParseDdMmYyyy(l.date);
+      if (base == null) continue;
+      DateTime? at(String hhmm) {
+        final parts = hhmm.split(':');
+        if (parts.length != 2) return null;
+        final h = int.tryParse(parts[0]);
+        final m = int.tryParse(parts[1]);
+        if (h == null || m == null) return null;
+        return DateTime(base.year, base.month, base.day, h, m);
+      }
+
+      final start = at(l.timeStart);
+      final end = at(l.timeEnd);
+      if (start == null || end == null) continue;
+      final typeSuffix =
+          (l.lessonType != null && l.lessonType!.trim().isNotEmpty)
+              ? ' (${l.lessonType!.trim()})'
+              : '';
+      final loc = (l.room ?? '').trim();
+      final teacher = displayTeacher(l.teacher) ?? '';
+      final descParts = <String>[
+        if (teacher.isNotEmpty) 'Викладач: $teacher',
+        if (loc.isNotEmpty) 'Аудиторія: $loc',
+        'Група: $_selectedGroup',
+      ];
+      buf
+        ..writeln('BEGIN:VEVENT')
+        ..writeln(
+            'UID:ukrduzt-${l.date}-${l.lessonNumber}-$_selectedGroup@ukrduzt')
+        ..writeln('DTSTAMP:$stamp')
+        ..writeln('DTSTART:${_icsFormatUtc(start)}')
+        ..writeln('DTEND:${_icsFormatUtc(end)}')
+        ..writeln('SUMMARY:${esc(l.subject)}$typeSuffix')
+        ..writeln('LOCATION:${esc(loc)}')
+        ..writeln('DESCRIPTION:${esc(descParts.join(' / '))}')
+        ..writeln('END:VEVENT');
+    }
+
+    buf.writeln('END:VCALENDAR');
+    return buf.toString().replaceAll('\r\n', '\n').replaceAll('\n', '\r\n');
+  }
+
+  Future<void> _exportDayToCalendar(
+      String dateStr, List<LessonModel> dayLessons) async {
+    if (dayLessons.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('На $dateStr пар немає')),
+      );
+      return;
+    }
+    try {
+      final ics = _buildIcs(dayLessons);
+      final bytes = Uint8List.fromList(utf8.encode(ics));
+      final file = XFile.fromData(bytes,
+          mimeType: 'text/calendar', name: 'ukrduzt_$dateStr.ics');
+      await Share.shareXFiles([file], text: 'Розклад $_selectedGroup • $dateStr');
+    } catch (e, st) {
+      await reportException(e, stackTrace: st, hints: {'where': 'exportIcs'});
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Не вдалося відкрити меню календаря: $e')),
+      );
+    }
+  }
+
+  Future<void> _showZoomDialog(LessonModel lesson) async {
+    final current = _getZoomConfig(lesson);
+    final hasManualOverride = _zoomConfigs.containsKey(
+      buildMeetingKey(subject: lesson.subject, teacher: lesson.teacher),
+    );
+
+    String mode = current?.mode ?? 'link';
+    final urlController = TextEditingController(text: current?.url ?? '');
+    final codeController = TextEditingController(text: current?.meetingCode ?? '');
+    final passController = TextEditingController(text: current?.password ?? '');
+
+    final result = await showDialog<ZoomAccessConfig?>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Налаштування Zoom'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  lesson.subject,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                if (lesson.teacher != null) ...[
+                  const SizedBox(height: 2),
+                  Text(lesson.teacher!,
+                      style: Theme.of(ctx).textTheme.bodySmall),
+                ],
+                if (!hasManualOverride && current != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    'Підставлено автоматично з розкладу — можна відредагувати',
+                    style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(ctx).colorScheme.primary,
+                        ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(
+                      value: 'link',
+                      label: Text('Посилання'),
+                      icon: Icon(Icons.link, size: 18),
+                    ),
+                    ButtonSegment(
+                      value: 'credentials',
+                      label: Text('Код і пароль'),
+                      icon: Icon(Icons.key, size: 18),
+                    ),
+                  ],
+                  selected: {mode},
+                  onSelectionChanged: (sel) {
+                    setDialogState(() => mode = sel.first);
+                  },
+                ),
+                const SizedBox(height: 12),
+                if (mode == 'link')
+                  TextField(
+                    controller: urlController,
+                    keyboardType: TextInputType.url,
+                    decoration: const InputDecoration(
+                      labelText: 'Посилання на Zoom',
+                      hintText: 'https://zoom.us/j/...',
+                      border: OutlineInputBorder(),
+                    ),
+                  )
+                else ...[
+                  TextField(
+                    controller: codeController,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Код конференції (ID)',
+                      hintText: '123 456 7890',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: passController,
+                    decoration: const InputDecoration(
+                      labelText: 'Пароль конференції',
+                      hintText: 'Наприклад: 123456',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                TextButton.icon(
+                  onPressed: () => _openExternalUrl(kMoodleUrl),
+                  icon: const Icon(Icons.open_in_new, size: 18),
+                  label: const Text('Відкрити Moodle (do.kart.edu.ua)'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            if (hasManualOverride)
+              TextButton(
+                onPressed: () => Navigator.pop(
+                  ctx,
+                  const ZoomAccessConfig(mode: 'link', url: ''),
+                ),
+                child: const Text('Скинути ручні зміни'),
+              ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, null),
+              child: const Text('Скасувати'),
+            ),
+            FilledButton(
+              onPressed: () {
+                Navigator.pop(
+                  ctx,
+                  ZoomAccessConfig(
+                    mode: mode,
+                    url: urlController.text.trim(),
+                    meetingCode: codeController.text.trim(),
+                    password: passController.text.trim(),
+                  ),
+                );
+              },
+              child: const Text('Зберегти'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    urlController.dispose();
+    codeController.dispose();
+    passController.dispose();
+
+    if (result != null && mounted) {
+      await _saveZoomConfig(lesson, result);
+    }
+  }
+
+  Future<void> _showNoteDialog(LessonModel lesson) async {
+    final existing = _lessonNotes[buildNoteKey(lesson)] ?? '';
+    final controller = TextEditingController(text: existing);
+
+    final result = await showDialog<String?>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Нотатка до пари'),
+        content: TextField(
+          controller: controller,
+          maxLines: 3,
+          decoration: const InputDecoration(
+            hintText: 'Контрольна, завдання в Moodle, курсова...',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, null),
+            child: const Text('Скасувати'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, controller.text),
+            child: const Text('Зберегти'),
+          ),
+        ],
+      ),
+    );
+
+    controller.dispose();
+
+    if (result != null && mounted) await _saveNote(lesson, result);
+  }
+
+  DateTime? _parseLessonDateTime(String dateDdMmYyyy, String hhmm) {
+    final baseDate = _tryParseDdMmYyyy(dateDdMmYyyy);
+    if (baseDate == null) return null;
+    final parts = hhmm.split(':');
+    return DateTime.utc(
+      baseDate.year,
+      baseDate.month,
+      baseDate.day,
+      int.tryParse(parts.isNotEmpty ? parts[0] : '0') ?? 0,
+      int.tryParse(parts.length > 1 ? parts[1] : '0') ?? 0,
+    );
+  }
+
+  double _lessonProgress(LessonModel lesson) {
+    final now = kyivNow();
+    final start = _parseLessonDateTime(lesson.date, lesson.timeStart);
+    final end = _parseLessonDateTime(lesson.date, lesson.timeEnd);
+    if (start == null || end == null) return 0;
+    final total = end.difference(start).inSeconds;
+    if (total <= 0) return 0;
+    final elapsed = now.difference(start).inSeconds;
+    return (elapsed / total).clamp(0.0, 1.0);
+  }
+
+  String _liveStatusText(LessonModel lesson) {
+    final now = kyivNow();
+    final start = _parseLessonDateTime(lesson.date, lesson.timeStart);
+    final end = _parseLessonDateTime(lesson.date, lesson.timeEnd);
+    if (start == null || end == null) {
+      return '${lesson.timeStart}\u2013${lesson.timeEnd}';
+    }
+
+    if (now.isAfter(start) && now.isBefore(end)) {
+      final minsLeft = end.difference(now).inMinutes + 1;
+      return 'Йде зараз \u2022 до кінця $minsLeft хв';
+    }
+    if (now.isBefore(start)) {
+      final diff = start.difference(now);
+      if (diff.inHours >= 24) {
+        final days = diff.inDays;
+        return 'Заплановано (${lesson.date}, через $days дн.)';
+      }
+      final minsToStart = diff.inMinutes + 1;
+      return 'Початок через $minsToStart хв';
+    }
+    return 'Завершено';
+  }
+
+  /// Returns a thin grey "вікно" divider between [index-1] and [index] lessons
+  /// when the gap on the same day exceeds 30 min, otherwise null. Only shown in
+  /// single-day view: in "all days" mode lessons are cross-date sorted and an
+  /// overnight gap would falsely look like a break.
+  Widget? _buildGapWidget(List<LessonModel> items, int index) {
+    if (_showAllDates || index <= 0 || index >= items.length) return null;
+    final prev = items[index - 1];
+    final curr = items[index];
+    if (prev.date.trim() != curr.date.trim()) return null;
+    final gap = _gapMinutes(curr.date, prev.timeEnd, curr.timeStart);
+    if (gap == null || gap < 30) return null;
+    final h = gap ~/ 60;
+    final m = gap % 60;
+    final label = h > 0
+        ? '🪟 вікно $h год ${m.toString().padLeft(2, '0')} хв'
+        : '🪟 вікно $m хв';
+    return Semantics(
+      label: 'Вікно між парами: $h год ${m.toString().padLeft(2, '0')} хвилин'
+          .replaceAll('0 год ', ''),
+      excludeSemantics: true,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(4, 6, 4, 4),
+        child: Row(
+          children: [
+            const Expanded(child: Divider(height: 1, thickness: 1)),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontStyle: FontStyle.italic,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+            const Expanded(child: Divider(height: 1, thickness: 1)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  LessonModel? _findActiveOrNextLesson(List<LessonModel> allLessons) {
+    final todayStr = _formatDateDdMmYyyy(kyivToday());
+    final todayItems =
+        allLessons.where((l) => l.date.trim() == todayStr).toList()
+          ..sort((a, b) => a.lessonNumber.compareTo(b.lessonNumber));
+    if (todayItems.isEmpty) return null;
+
+    final now = kyivNow();
+    for (final l in todayItems) {
+      final start = _parseLessonDateTime(l.date, l.timeStart);
+      final end = _parseLessonDateTime(l.date, l.timeEnd);
+      if (start != null &&
+          end != null &&
+          now.isAfter(start) &&
+          now.isBefore(end)) {
+        return l;
+      }
+    }
+    for (final l in todayItems) {
+      final start = _parseLessonDateTime(l.date, l.timeStart);
+      if (start != null && now.isBefore(start)) return l;
+    }
+    return null;
+  }
+
+  List<LessonModel> _buildVisibleLessons(String activeDate) {
+    if (_showAllDates) {
+      final copy = [..._lessons];
+      copy.sort((a, b) {
+        final dtA = _tryParseDdMmYyyy(a.date) ?? DateTime(1970);
+        final dtB = _tryParseDdMmYyyy(b.date) ?? DateTime(1970);
+        final cmp = dtA.compareTo(dtB);
+        if (cmp != 0) return cmp;
+        return a.lessonNumber.compareTo(b.lessonNumber);
+      });
+      return copy;
+    }
+
+    final dayItems =
+        _lessons.where((l) => l.date.trim() == activeDate.trim()).toList()
+          ..sort((a, b) => a.lessonNumber.compareTo(b.lessonNumber));
+    return dayItems;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dates = _sortedDates(_lessons, fromTodayOnly: true);
+    final todayStr = _formatDateDdMmYyyy(kyivToday());
+    final activeDate = _selectedDate ?? todayStr;
+    final visibleLessons = _buildVisibleLessons(activeDate);
+    final featuredLesson = _findActiveOrNextLesson(_lessons);
+    final selectedDayLessons =
+        _lessons.where((l) => l.date.trim() == activeDate.trim()).toList()
+          ..sort((a, b) => a.lessonNumber.compareTo(b.lessonNumber));
+
+    final featuredLinkWidget =
+        featuredLesson != null ? _buildMeetingLinkWidget(featuredLesson) : null;
+
+    return Scaffold(
+      appBar: AppBar(
+        toolbarHeight: 48,
+        title: DropdownButtonHideUnderline(
+          child: DropdownButton<String>(
+            value: _groups.contains(_selectedGroup) ? _selectedGroup : null,
+            hint: Text(_selectedGroup),
+            items: _groups
+                .map((g) => DropdownMenuItem<String>(value: g, child: Text(g)))
+                .toList(),
+            onChanged: _onGroupChanged,
+          ),
+        ),
+        actions: [
+          IconButton(
+            tooltip: _reminderLeadMin == 0
+                ? 'Увімкнути нагадування'
+                : 'Нагадування: $_reminderLeadMin хв',
+            onPressed: _showReminderSettingsDialog,
+            icon: Icon(
+              _reminderLeadMin == 0
+                  ? Icons.notifications_outlined
+                  : Icons.notifications_active_outlined,
+            ),
+          ),
+          IconButton(
+            tooltip: 'Відкрити Moodle',
+            onPressed: () => _openExternalUrl(kMoodleUrl),
+            icon: const Icon(Icons.school_outlined),
+          ),
+          IconButton(
+            tooltip: 'Оновити розклад',
+            onPressed: () => _fetchSchedule(null),
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 6, 10, 4),
+            child: SegmentedButton<ScheduleSource>(
+              style: SegmentedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
+                textStyle: const TextStyle(fontSize: 12.5),
+              ),
+              segments: const [
+                ButtonSegment(
+                  value: ScheduleSource.portal,
+                  label: Text('Розділ 1'),
+                  icon: Icon(Icons.public, size: 16),
+                ),
+                ButtonSegment(
+                  value: ScheduleSource.manual,
+                  label: Text('Розділ 2'),
+                  icon: Icon(Icons.offline_share_outlined, size: 16),
+                ),
+                ButtonSegment(
+                  value: ScheduleSource.all,
+                  label: Text('Усі'),
+                  icon: Icon(Icons.layers_outlined, size: 16),
+                ),
+              ],
+              selected: {_source},
+              onSelectionChanged: (sel) {
+                if (sel.isNotEmpty) _changeSource(sel.first);
+              },
+              showSelectedIcon: false,
+            ),
+          ),
+          if (_source == ScheduleSource.manual)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'Офлайн: лише завантажені куратором файли. Групи та '
+                  'викладачі беруться з них, а не з порталу.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            ),
+          if (_offlineBanner)
+            Container(
+              width: double.infinity,
+              color: Theme.of(context).colorScheme.secondaryContainer,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: const Text(
+                'Офлайн-режим: показано збережений розклад',
+                style: TextStyle(fontSize: 12),
+              ),
+            ),
+          if (featuredLesson != null)
+            Card(
+              margin: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+              color: Theme.of(context).colorScheme.primaryContainer,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _liveStatusText(featuredLesson).toUpperCase(),
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${featuredLesson.lessonNumber} пара (${featuredLesson.timeStart}\u2013${featuredLesson.timeEnd}) \u2022 ${featuredLesson.subject}',
+                      style: const TextStyle(
+                          fontSize: 13.5, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 6),
+                    LinearProgressIndicator(
+                        value: _lessonProgress(featuredLesson)),
+                    if (featuredLinkWidget != null) featuredLinkWidget,
+                    if (_getZoomConfig(featuredLesson) != null) ...[
+                      const SizedBox(height: 6),
+                      FilledButton.icon(
+                        onPressed: () =>
+                            _launchZoom(_getZoomConfig(featuredLesson)!),
+                        icon: const Icon(Icons.videocam, size: 16),
+                        label: const Text('Zoom'),
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 0),
+                          textStyle: const TextStyle(fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
+            child: Row(
+              children: [
+                ActionChip(
+                  label: const Text('Сьогодні'),
+                  visualDensity: VisualDensity.compact,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
+                  onPressed: () {
+                    setState(() {
+                      _showAllDates = false;
+                      _selectedDate = todayStr;
+                    });
+                    _persistSelectedDate();
+                  },
+                ),
+                const SizedBox(width: 6),
+                FilterChip(
+                  label: const Text('Усі дні'),
+                  selected: _showAllDates,
+                  visualDensity: VisualDensity.compact,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
+                  onSelected: (val) => setState(() => _showAllDates = val),
+                ),
+                const Spacer(),
+                if (!_showAllDates && selectedDayLessons.isNotEmpty) ...[
+                  ActionChip(
+                    avatar: const Icon(Icons.calendar_month_outlined, size: 14),
+                    label: const Text('У календар'),
+                    visualDensity: VisualDensity.compact,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 0),
+                    labelStyle: const TextStyle(fontSize: 12),
+                    onPressed: () =>
+                        _exportDayToCalendar(activeDate, selectedDayLessons),
+                  ),
+                  const SizedBox(width: 6),
+                  ActionChip(
+                    avatar: const Icon(Icons.send_outlined, size: 14),
+                    label: const Text('Telegram'),
+                    visualDensity: VisualDensity.compact,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 0),
+                    labelStyle: const TextStyle(fontSize: 12),
+                    onPressed: () =>
+                        _shareDaySchedule(activeDate, selectedDayLessons),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (!_showAllDates && dates.isNotEmpty)
+            SizedBox(
+              height: 40,
+              child: ListView.separated(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                scrollDirection: Axis.horizontal,
+                itemCount: dates.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 6),
+                itemBuilder: (context, idx) {
+                  final d = dates[idx];
+                  final selected = d == activeDate;
+                  return ChoiceChip(
+                    label: Text(d == todayStr ? '$d (сьогодні)' : d),
+                    selected: selected,
+                    visualDensity: VisualDensity.compact,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
+                    labelStyle: const TextStyle(fontSize: 12.5),
+                    onSelected: (_) {
+                      setState(() {
+                        _showAllDates = false;
+                        _selectedDate = d;
+                      });
+                      _persistSelectedDate();
+                    },
+                  );
+                },
+              ),
+            ),
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: _handleRefresh,
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _error != null
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.cloud_off,
+                                  size: 48,
+                                  color: Colors.grey,
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  _error!,
+                                  textAlign: TextAlign.center,
+                                ),
+                                const SizedBox(height: 16),
+                                FilledButton.icon(
+                                  onPressed: _retryFetch,
+                                  icon: const Icon(Icons.refresh),
+                                  label: const Text('Спробувати знову'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      : visibleLessons.isEmpty
+                          ? Center(
+                              child: Padding(
+                                padding: const EdgeInsets.all(24),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.event_available, size: 48),
+                                    const SizedBox(height: 12),
+                                    Text(
+                                      'Цього дня ($activeDate) ви вільні',
+                                      style: const TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                      textAlign: TextAlign.center,
+                                    ),
+                                    const SizedBox(height: 12),
+                                    OutlinedButton(
+                                      onPressed: () =>
+                                          setState(() => _showAllDates = true),
+                                      child: const Text('Показати всі дні'),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            )
+                          : ListView.builder(
+                              padding:
+                                  const EdgeInsets.fromLTRB(10, 4, 10, 12),
+                              itemCount: visibleLessons.length,
+                              itemBuilder: (context, index) {
+                                final item = visibleLessons[index];
+                                final zoomCfg = _getZoomConfig(item);
+                                final note = _lessonNotes[buildNoteKey(item)];
+                                final itemLinkWidget =
+                                    _buildMeetingLinkWidget(item);
+                                final metaParts = <String>[
+                                  '${item.lessonNumber} пара (${item.timeStart}–${item.timeEnd})',
+                                  if (item.lessonType != null &&
+                                      item.lessonType!.trim().isNotEmpty)
+                                    item.lessonType!.trim(),
+                                  if (item.room != null &&
+                                      item.room!.trim().isNotEmpty)
+                                    item.room!.trim(),
+                                  if (displayTeacher(item.teacher) != null)
+                                    displayTeacher(item.teacher)!,
+                                ];
+
+                                final gapWidget =
+                                    _buildGapWidget(visibleLessons, index);
+
+                                return Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    if (gapWidget != null) gapWidget,
+                                    Card(
+                                      margin: const EdgeInsets.only(bottom: 6),
+                                      child: Padding(
+                                        padding: const EdgeInsets.fromLTRB(
+                                            10, 8, 10, 8),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              item.subject,
+                                              style: const TextStyle(
+                                                fontSize: 15,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 3),
+                                            Text(
+                                              '${item.date} \u2022 ${metaParts.join(' \u2022 ')}',
+                                              style:
+                                                  const TextStyle(fontSize: 12.5),
+                                            ),
+                                            if (itemLinkWidget != null)
+                                              itemLinkWidget,
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              _liveStatusText(item),
+                                              style:
+                                                  const TextStyle(fontSize: 12),
+                                            ),
+                                            if (zoomCfg != null &&
+                                                zoomCfg.mode ==
+                                                    'credentials') ...[
+                                              const SizedBox(height: 6),
+                                              Wrap(
+                                                spacing: 6,
+                                                runSpacing: 4,
+                                                children: [
+                                                  if ((zoomCfg.meetingCode ?? '')
+                                                      .isNotEmpty)
+                                                    ActionChip(
+                                                      visualDensity:
+                                                          VisualDensity.compact,
+                                                      avatar: const Icon(
+                                                          Icons.copy,
+                                                          size: 14),
+                                                      label: Text(
+                                                          'Код: ${zoomCfg.meetingCode}'),
+                                                      onPressed: () => _copyText(
+                                                        'Код конференції',
+                                                        zoomCfg.meetingCode!,
+                                                      ),
+                                                    ),
+                                                  if ((zoomCfg.password ?? '')
+                                                      .isNotEmpty)
+                                                    ActionChip(
+                                                      visualDensity:
+                                                          VisualDensity.compact,
+                                                      avatar: const Icon(
+                                                          Icons.copy,
+                                                          size: 14),
+                                                      label: Text(
+                                                          'Пароль: ${zoomCfg.password}'),
+                                                      onPressed: () => _copyText(
+                                                        'Пароль конференції',
+                                                        zoomCfg.password!,
+                                                      ),
+                                                    ),
+                                                ],
+                                              ),
+                                            ],
+                                            if (note != null &&
+                                                note.isNotEmpty) ...[
+                                              const SizedBox(height: 4),
+                                              Container(
+                                                width: double.infinity,
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 8,
+                                                  vertical: 6,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: Theme.of(context)
+                                                      .colorScheme
+                                                      .surfaceContainerHighest,
+                                                  borderRadius:
+                                                      BorderRadius.circular(6),
+                                                ),
+                                                child: Text(
+                                                  'Нотатка: $note',
+                                                  style: const TextStyle(
+                                                      fontSize: 12.5),
+                                                ),
+                                              ),
+                                            ],
+                                            const SizedBox(height: 8),
+                                            Wrap(
+                                              spacing: 6,
+                                              runSpacing: 6,
+                                              children: [
+                                                if (zoomCfg != null)
+                                                  FilledButton.icon(
+                                                    onPressed: () =>
+                                                        _launchZoom(zoomCfg),
+                                                    icon: const Icon(
+                                                        Icons.videocam,
+                                                        size: 16),
+                                                    label: const Text('Zoom'),
+                                                    style: FilledButton.styleFrom(
+                                                      visualDensity:
+                                                          VisualDensity.compact,
+                                                      padding:
+                                                          const EdgeInsets
+                                                              .symmetric(
+                                                        horizontal: 10,
+                                                        vertical: 0,
+                                                      ),
+                                                      textStyle: const TextStyle(
+                                                          fontSize: 13),
+                                                    ),
+                                                  ),
+                                                OutlinedButton.icon(
+                                                  onPressed: () =>
+                                                      _showZoomDialog(item),
+                                                  icon: Icon(
+                                                    zoomCfg == null
+                                                        ? Icons.add_link
+                                                        : Icons.edit,
+                                                    size: 16,
+                                                  ),
+                                                  label: Text(
+                                                    zoomCfg == null
+                                                        ? 'Додати Zoom'
+                                                        : 'Змінити Zoom',
+                                                  ),
+                                                  style: OutlinedButton.styleFrom(
+                                                    visualDensity:
+                                                        VisualDensity.compact,
+                                                    padding:
+                                                        const EdgeInsets
+                                                            .symmetric(
+                                                      horizontal: 10,
+                                                      vertical: 0,
+                                                    ),
+                                                    textStyle: const TextStyle(
+                                                        fontSize: 13),
+                                                  ),
+                                                ),
+                                                OutlinedButton.icon(
+                                                  onPressed: () =>
+                                                      _showNoteDialog(item),
+                                                  icon: const Icon(
+                                                    Icons.note_add_outlined,
+                                                    size: 16,
+                                                  ),
+                                                  label: Text(
+                                                    note == null || note.isEmpty
+                                                        ? 'Нотатка'
+                                                        : 'Змінити',
+                                                  ),
+                                                  style: OutlinedButton.styleFrom(
+                                                    visualDensity:
+                                                        VisualDensity.compact,
+                                                    padding:
+                                                        const EdgeInsets
+                                                            .symmetric(
+                                                      horizontal: 10,
+                                                      vertical: 0,
+                                                    ),
+                                                    textStyle: const TextStyle(
+                                                        fontSize: 13),
+                                                  ),
+                                                ),
+                                                if (zoomCfg == null)
+                                                  TextButton.icon(
+                                                    onPressed: () =>
+                                                        _openExternalUrl(
+                                                            kMoodleUrl),
+                                                    icon: const Icon(
+                                                        Icons.open_in_new,
+                                                        size: 16),
+                                                    label: const Text('Moodle'),
+                                                    style: TextButton.styleFrom(
+                                                      visualDensity:
+                                                          VisualDensity.compact,
+                                                      padding:
+                                                          const EdgeInsets
+                                                              .symmetric(
+                                                        horizontal: 8,
+                                                        vertical: 0,
+                                                      ),
+                                                      textStyle: const TextStyle(
+                                                          fontSize: 13),
+                                                    ),
+                                                  ),
+                                              ],
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                );
+                              },
+                            ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
