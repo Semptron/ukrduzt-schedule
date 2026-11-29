@@ -20,6 +20,10 @@ dependencies:
   # a no-op state and never touches the network. Enable in a release build:
   #   flutter build apk --release --dart-define=SENTRY_DSN=https://...@sentry.io/123
   sentry_flutter: ^8.10.1
+  # Transitive dep of sentry_flutter, pinned on purpose: package_info_plus 9.x
+  # needs a newer Flutter/AGP than CI's Flutter 3.24.5, and its Android build
+  # fails there. 8.x is the last line compatible with 3.24.
+  package_info_plus: ^8.3.0
   # Deep-link support: ukrduzt://group/<id> opens the app on that group's
   # schedule. uni_links streams both cold-start intents and warm taps, so the
   # same handler covers "app opened from a chat link" and "app already running
