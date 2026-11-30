@@ -20,7 +20,6 @@ import logging
 
 import pytest
 
-import json_logging
 from json_logging import (
     JsonFormatter,
     configure_json_logging,

@@ -76,7 +76,6 @@ def build_widget_payload(
         return {"has_lesson": False, "next_lesson": None}
 
     now = _kyiv_now(server_now)
-    today = now.date()
 
     candidates: list[tuple[datetime, dict[str, Any]]] = []
     for lesson in lessons:

@@ -405,13 +405,21 @@ def delete_manual_file(manual_id: int) -> bool:
         )
         deleted = cur.rowcount > 0
         if deleted:
-            conn.execute("DELETE FROM lessons WHERE source_url = ?", (source_url,))
+            # Capture the actual number of lesson rows removed for the audit
+            # log. Using conn.total_changes was wrong: it is a *cumulative*
+            # counter of every row this connection has touched (including the
+            # manual_files delete above and any earlier writes in the same
+            # connection), not the count of lessons removed here.
+            lessons_cur = conn.execute(
+                "DELETE FROM lessons WHERE source_url = ?", (source_url,)
+            )
+            removed_count = lessons_cur.rowcount if lessons_cur.rowcount > 0 else 0
             conn.execute(
                 """
                 INSERT INTO change_logs (source_url, added_count, removed_count, warnings_count)
                 VALUES (?, 0, ?, 0)
                 """,
-                (source_url, conn.total_changes),  # rough, only used for audit
+                (source_url, removed_count),
             )
         conn.commit()
     return deleted

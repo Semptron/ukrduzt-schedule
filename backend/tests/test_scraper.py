@@ -6,8 +6,6 @@ client, and we feed it a fake response via httpx.MockTransport.
 
 from __future__ import annotations
 
-import io
-
 import httpx
 
 import scraper

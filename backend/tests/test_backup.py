@@ -6,7 +6,6 @@ network or credentials. A separate test verifies the disabled (no-env) path
 is a clean no-op.
 """
 
-import io
 import pathlib
 import sqlite3
 import tempfile
@@ -124,7 +123,7 @@ def test_restore_pulls_latest_when_local_empty(monkeypatch):
     newest backup and the lesson it held becomes queryable locally."""
     _fresh_db(monkeypatch)
     _seed_one_lesson()
-    fake = _enable_backup(monkeypatch)
+    _enable_backup(monkeypatch)
     # Produce a backup to restore from.
     backup.backup_database(reason="sync")
 

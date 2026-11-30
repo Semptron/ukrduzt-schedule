@@ -19,11 +19,10 @@ Public API:
 
 from __future__ import annotations
 
-import io
 import os
 import re
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone, timedelta
+from datetime import datetime
 from pathlib import Path
 
 import pdfplumber

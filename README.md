@@ -52,6 +52,13 @@ mkdir -p data downloads && sudo chown -R 10001:10001 data downloads
 Замість ручних налаштувань можна створити сервіс через **Blueprint** з
 `render.yaml` у корені репозиторію (там те саме).
 
+> **Страхова сітка:** окрім `backend/Dockerfile`, у корені репозиторію лежать
+> `Dockerfile`, `requirements.txt` та `.dockerignore`. Якщо Render проігнорує
+> `render.yaml` або в дашборді жорстко вказати контекст збірки на корінь,
+> кореневий `Dockerfile` збирає той самий образ через `COPY backend/ .` —
+> збірка не падає з `requirements.txt: not found`. Канонічний шлях лишається
+> `render.yaml` → `rootDir: backend/`.
+
 На плані `free` Render не дає persistent disk, тож SQLite-база
 відновлюється з порталу при кожному старті (~1 хв). Щоб база жила між
 деплоями — план `starter` + диск, змонтований у `/app/data` (див. коментар у

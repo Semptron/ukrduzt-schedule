@@ -11,9 +11,7 @@ import re
 from typing import Any
 
 from parser import (
-    FULL_NAME_RE,
     ROOM_RE,
-    SURNAME_WITH_INITIALS_RE,
     normalize_teacher_name,
 )
 

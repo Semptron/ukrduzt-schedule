@@ -154,3 +154,63 @@ def test_migrate_is_idempotent(monkeypatch):
     with database.get_connection() as conn:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     assert version == 2
+
+
+def test_delete_manual_file_logs_real_lesson_count(monkeypatch):
+    """Regression: delete_manual_file used to write conn.total_changes into the
+    change_logs removed_count column. total_changes is a *cumulative* counter
+    of every row this connection touched (the manual_files delete, the lessons
+    delete, and any earlier writes), so the audit number was always wrong. The
+    recorded removed_count must equal the number of lesson rows actually
+    removed by this delete."""
+    _fresh_db(monkeypatch)
+
+    # 5 lessons with distinct signatures so all of them persist (no dedup).
+    items = [
+        {
+            "date": "24.11.2026",
+            "group": f"101-ЛЛГ-з{n}6",
+            "lesson_number": n + 1,
+            "time_start": "09:00",
+            "time_end": "10:20",
+            "subject": f"Предмет {n}",
+            "room": "2.123",
+            "lesson_type": "лк",
+            "teacher": "Бабенко А. О.",
+            "meeting_url": None,
+            "meeting_code": None,
+            "meeting_password": None,
+            "raw": "x",
+        }
+        for n in range(5)
+    ]
+    result = database.add_manual_file("test.pdf", "h1", items, 0, "note")
+    assert result["lessons"] == 5
+
+    deleted = database.delete_manual_file(result["manual_id"])
+    assert deleted is True
+
+    with database.get_connection() as conn:
+        rows = conn.execute(
+            "SELECT source_url, added_count, removed_count FROM change_logs "
+            "ORDER BY id"
+        ).fetchall()
+
+    # Two audit entries: the insert (added=5) and the delete (removed=5).
+    assert len(rows) == 2
+    assert rows[0]["added_count"] == 5
+    assert rows[0]["removed_count"] == 0
+    assert rows[1]["added_count"] == 0
+    # The bug wrote a cumulative counter (>= 2 and unrelated to 5) here.
+    assert rows[1]["removed_count"] == 5
+
+
+def test_delete_manual_file_returns_false_for_missing_id(monkeypatch):
+    """Deleting an id that doesn't exist is a no-op: returns False, no audit
+    row is written, nothing else changes."""
+    _fresh_db(monkeypatch)
+    deleted = database.delete_manual_file(999)
+    assert deleted is False
+    with database.get_connection() as conn:
+        n = conn.execute("SELECT COUNT(*) FROM change_logs").fetchone()[0]
+    assert n == 0

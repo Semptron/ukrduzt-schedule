@@ -524,7 +524,7 @@ def _to_ics_timestamp(dt_naive_kyiv: datetime) -> str:
 _KYIV_OFFSET = timedelta(hours=2)
 
 
-@app.get("/api/v1/schedule.ics", response_class=PlainTextResponse)
+@app.get("/api/v1/schedule.ics")
 @limiter.limit("60/minute")
 def get_schedule_ics(
     request: Request,
@@ -536,7 +536,6 @@ def get_schedule_ics(
         description="Фільтр джерела: 'portal'/'manual' або пропущено/'all'",
         pattern="^(portal|manual|all)$",
     ),
-    response: Response = None,
 ):
     """Return the schedule as an RFC 5545 iCalendar (.ics) feed.
 
@@ -625,13 +624,17 @@ def get_schedule_ics(
         ]
     lines.append("END:VCALENDAR")
 
-    if response is not None:
-        response.headers["Cache-Control"] = "public, max-age=300"
-    # PlainTextResponse sets text/plain; calendar clients accept it, but the
-    # canonical type is text/calendar. Set explicitly on the Response headers.
-    if response is not None:
-        response.headers["Content-Type"] = "text/calendar; charset=utf-8"
-    return "\r\n".join(lines)
+    # Return a PlainTextResponse with the canonical iCalendar media type.
+    # Setting Content-Type via response.headers after PlainTextResponse builds
+    # the body does NOT replace the type — Starlette merges same-name headers,
+    # so the client saw "text/plain; charset=utf-8, text/calendar; charset=utf-8"
+    # with text/plain as the primary media type, which real calendar clients
+    # may not recognize. Passing media_type here sets it cleanly.
+    return PlainTextResponse(
+        "\r\n".join(lines),
+        media_type="text/calendar; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=300"},
+    )
 
 
 @app.get("/api/v1/version")

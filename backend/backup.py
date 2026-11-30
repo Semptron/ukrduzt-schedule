@@ -62,7 +62,7 @@ def is_enabled() -> bool:
 def _client():
     """Lazily build the boto3 client. Imported here so the module loads even
     when boto3 isn't installed (the no-op path never reaches this)."""
-    import boto3  # noqa: lazy import — keeps tests/CI from needing boto3
+    import boto3  # lazy import — keeps tests/CI from needing boto3
     from botocore.client import Config as BotoConfig
 
     return boto3.client(
@@ -117,7 +117,7 @@ def backup_database(reason: str = "sync") -> str | None:
         _prune_old(client)
         Path(tmp).unlink(missing_ok=True)
         return key
-    except Exception as exc:  # noqa: broad — never break the sync path
+    except Exception as exc:  # broad — never break the sync path
         logger.warning("Backup failed (continuing): %s", exc)
         return None
 
@@ -133,7 +133,7 @@ def _prune_old(client) -> None:
         contents.sort(key=lambda o: o.get("LastModified", ""))
         for obj in contents[: len(contents) - _KEEP]:
             client.delete_object(Bucket=_S3_BUCKET, Key=obj["Key"])
-    except Exception as exc:  # noqa: broad — retention is best-effort
+    except Exception as exc:  # broad — retention is best-effort
         logger.warning("Backup prune failed: %s", exc)
 
 
@@ -186,6 +186,6 @@ def restore_if_empty() -> bool:
         # Apply any pending migrations on top of the restored schema.
         database.init_db()
         return True
-    except Exception as exc:  # noqa: broad — startup must not crash on backup
+    except Exception as exc:  # broad — startup must not crash on backup
         logger.warning("Restore failed (starting with empty DB): %s", exc)
         return False

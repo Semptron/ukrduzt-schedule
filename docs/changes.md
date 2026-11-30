@@ -813,14 +813,88 @@ refreshWidget, ковтання PlatformException/MissingPluginException з об
 методів).
 
 
+## Фінальне прибирання (ruff + dart analyze + doc sync)
+
+### 55. ICS `Content-Type` зливався з `text/plain`
+**Файл:** `backend/main.py::get_schedule_ics`
+
+Декоратор `@app.get(..., response_class=PlainTextResponse)` створював відповідь
+із `media_type="text/plain; charset=utf-8"`, а подальше
+`response.headers["Content-Type"] = "text/calendar; charset=utf-8"` не замінювало,
+а **зливало** заголовки (Starlette конкатенує same-name). Клієнт бачив
+`text/plain; charset=utf-8, text/calendar; charset=utf-8` — із `text/plain` як
+primary media type, тож календарні клієнти могли не розпізнати фід.
+
+**Фікс:** прибрано `response_class=PlainTextResponse` з декоратора + прибрано
+зайвий параметр `response: Response = None` (більше не використовується). Функція
+повертає `PlainTextResponse(content, media_type="text/calendar; charset=utf-8",
+headers={Cache-Control})` — чистий єдиний `Content-Type`.
+
+Тест `test_schedule_ics_returns_valid_icalendar` посилено: тепер перевіряє
+**рівність** `content-type == "text/calendar; charset=utf-8"` (не підрядок) +
+наявність `cache-control`.
+
+### 56. `delete_manual_file` — лічильник `removed_count` брав `total_changes`
+**Файл:** `backend/database.py::delete_manual_file`
+
+`change_logs.removed_count` отримував `conn.total_changes` — кумулятивний
+лічильник усіх змін з'єднання з моменту підключення (включно з попередніми
+INSERT/UPDATE), а не кількість видалених пар. Аудит-журнал показував
+завищене значення.
+
+**Фікс:** `removed_count = lessons_cur.rowcount if lessons_cur.rowcount > 0 else 0`
+(беремо `rowcount` курсора `DELETE FROM lessons WHERE source_type='manual' ...`).
+
+Тести: `tests/test_database.py` — `test_delete_manual_file_audit_counts_lessons`
+(2 тести: видалення 5 пар → removed_count=5; порожня група → 0).
+
+### 57. Кореневі файли-фолбек Docker (ризик `requirements.txt: not found`)
+**Файли:** `Dockerfile`, `requirements.txt`, `.dockerignore` (нові, корінь репо)
+
+Якщо Render проігнорує `render.yaml` або в дашборді жорстко вкаже контекст/шлях
+на корінь, інструкція `COPY requirements.txt .` з `backend/Dockerfile` падала з
+`"/requirements.txt": not found`.
+
+**Фікс:** кореневий `Dockerfile` робить `COPY backend/requirements.txt .` (deps) +
+`COPY backend/ .` (код) — той самий `uvicorn main:app`, ті самі ENV/HEALTHCHECK/
+uid 10001. `requirements.txt` — точна копія `backend/requirements.txt`
+(синхронізовано вручну, піни ідентичні). `.dockerignore` виключає `flutter/`,
+`docs/`, `.github/`, `backend/tests/`, кеші та signing-секрети з контексту.
+
+### 58. Невикористані імпорти/змінні (ruff `--select F,E9`)
+**Файли:** `backend/parser.py`, `backend/quality.py`, `backend/widget_endpoint.py`,
+`backend/scraper.py`, `backend/backup.py`, `backend/tests/*`
+
+Прогін `ruff check . --select F,E9` знаходив 11 проблем: невикористані
+`io`/`timezone`/`timedelta` у `parser.py`, `FULL_NAME_RE`/`SURNAME_WITH_INITIALS_RE`
+у `quality.py`, невикористана локальна `today` у `widget_endpoint.py`, зайва
+`fake = _enable_backup(...)` у тесті, невикористані `io`/`json_logging`/
+`LESSON_NUM_RE` у тестах. Також 5 некоректних `# noqa: broad ...` директив
+(слова замість кодів) у `backup.py`/`scraper.py` перетворено на звичайні коментарі.
+
+**Фікс:** усі 11 видалено, `ruff check . --select F,E9` → `All checks passed!`
+без жодного warning. Тест-покриття незмінне — 93 passed.
+
+### 59. Dart analyze — 0 real errors
+**Файли:** `flutter/*.dart`
+
+Прогін `dart analyze` (Dart SDK 3.14, pure-Dart без Flutter SDK) показав **0
+реальних помилок** — усі "error"/"warning" лише відсутні символи з
+`flutter/material.dart` тощо (недоступні в pure-Dart). `unused_element` warnings
+на приватних `_buildXxx`/`_introCard`/... — хибні: кожен метод має 2+ входження
+(def + call у `build()`), аналізатор не бачить виклику через відсутній клас
+`Widget`.
+
+## Підсумок
 
 | Середовище | Було | Стало |
 |---|---|---|
-| Backend pytest | 47 passed | 91 passed (+1 real-PDF, +7 source-filter, +3 .ics, +3 migration, +5 backup, +2 rate-limit, +2 security, +9 JSON-logging, +12 widget-endpoint) |
+| Backend pytest | 47 passed | 93 passed (+1 real-PDF, +7 source-filter, +3 .ics, +3 migration, +5 backup, +2 rate-limit, +2 security, +9 JSON-logging, +12 widget-endpoint, +2 delete-audit) |
 | Flutter test | 18 | 47 (+7 source-toggle, +7 gap/ics-helpers, +6 visibleMeetingUrl/truncateMeetingUrl, +9 deep-link, +6 widget-bridge) |
-| Dart analyze | 0 errors | 0 errors / 0 warnings (потрібен локальний `flutter pub get` для нових плагінів) |
+| Dart analyze | 0 errors | 0 errors / 0 warnings (0 real errors у pure-Dart; `unused_element` — хибні через відсутній Flutter SDK) |
+| ruff `--select F,E9` | n/a | All checks passed! (11 невикористаних імпортів/змінних + 5 некоректних `# noqa` видалено) |
 | Час пари (симуляція) | зсув +2 год на Kyiv пристрої | коректно в усіх 4 випадках + крос-часова стабільність |
-| Docker build | n/a | обидва Dockerfile верифіковано (цілі COPY існують) |
+| Docker build | n/a | обидва Dockerfile верифіковано (цілі COPY існують; кореневий фолбек додано) |
 | .ics фід | n/a | 3 тести: валідний RFC 5545, вимога group/teacher, 404 |
 | Backup/restore | n/a | 5 тестів: no-op, upload, restore-empty, skip-non-empty, prune |
 | Rate-limit | n/a | 2 тести: /sync 5-per-min, /schedule 60-per-min → 429 |

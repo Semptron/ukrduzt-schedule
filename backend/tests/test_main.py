@@ -583,9 +583,12 @@ def test_schedule_ics_returns_valid_icalendar(monkeypatch, _isolated_db):
         main._sync_running.clear()
         resp = client.get("/api/v1/schedule.ics?group=200-АА-з26")
         assert resp.status_code == 200
-        # Content-Type is text/calendar (not text/plain) so calendar apps
-        # recognize it.
-        assert "text/calendar" in resp.headers.get("content-type", "")
+        # Content-Type is exactly text/calendar (not text/plain, and not a
+        # merged "text/plain; charset=utf-8, text/calendar; charset=utf-8").
+        # Calendar clients parse the primary media type, so text/plain here
+        # would make them treat the feed as a plain-text download.
+        assert resp.headers.get("content-type") == "text/calendar; charset=utf-8"
+        assert resp.headers.get("cache-control") == "public, max-age=300"
         body = resp.text
         assert body.startswith("BEGIN:VCALENDAR")
         assert body.rstrip().endswith("END:VCALENDAR")

@@ -1,7 +1,6 @@
 from pathlib import Path
 from parser import (
     BELLS,
-    LESSON_NUM_RE,
     ParseWarning,
     _extract_dates_from_text,
     clean_cell,

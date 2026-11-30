@@ -240,7 +240,7 @@ def run_sync(force: bool = False) -> dict:
     try:
         import backup
         backup.backup_database(reason="sync")
-    except Exception as exc:  # noqa: broad — backup must never break sync
+    except Exception as exc:  # broad — backup must never break sync
         logger.warning("Post-sync backup failed: %s", exc)
 
     return {
