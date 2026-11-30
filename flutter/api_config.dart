@@ -22,13 +22,12 @@ const Map<String, String> kHttpHeaders = {
 /// Optional initial group to open the schedule on, overridable at build time
 /// via
 ///   flutter run --dart-define=INITIAL_GROUP=101-ЛЛГ-з26
-/// When empty (the default), the app falls back to the last group stored in
-/// SharedPreferences, or to the first group the server returns. This is the
-/// simplest form of deep-linking: a push notification or a launcher shortcut
-/// can pass `--dart-define=INITIAL_GROUP=...` so the user lands on their
-/// group without picking it. (A full URI-scheme deep link via app_links is
-/// out of scope here; it needs a platform intent filter that this snippet-
-/// driven project can't ship from a single dart file.)
+/// When empty (the default), the saved group from SharedPreferences wins;
+/// with nothing saved the app shows the first-run group picker (onboarding
+/// with search) instead of falling back to some hardcoded group. A curated
+/// build can still pin a group with `--dart-define=INITIAL_GROUP=...` so
+/// students land on it without picking. Deep links via app_links
+/// (ukrduzt://group/...) remain the runtime path — see DeepLinkService.
 const String kInitialGroup = String.fromEnvironment('INITIAL_GROUP', defaultValue: '');
 
 /// Network timeouts are tuned for mobile, not for desktop wired links: the

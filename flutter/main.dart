@@ -69,7 +69,10 @@ class _MainShellState extends State<_MainShell> {
     final pages = [
       ScheduleScreen(
         apiBaseUrl: widget.apiBaseUrl,
-        initialGroup: kInitialGroup.isEmpty ? '101-ЛЛГ-з26' : kInitialGroup,
+        // Порожній INITIAL_GROUP (дефолт) = онбординг: перший запуск
+        // показує вибір групи з пошуком замість чужого розкладу. Збережена
+        // група (SharedPreferences) перемагає і далі відкривається сама.
+        initialGroup: kInitialGroup,
         deepLinkGroup: DeepLinkService.instance.pendingGroup,
       ),
       TeacherSearchScreen(

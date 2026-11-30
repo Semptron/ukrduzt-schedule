@@ -17,7 +17,7 @@ flutter/   — dart-джерела додатку (CI збирає з них ukr
 ```bash
 cd backend
 pip install -r requirements-dev.txt
-python -m pytest tests/ -v            # 91 тест
+python -m pytest tests/ -v            # 93 тести
 uvicorn main:app --reload              # http://localhost:8000/docs
 ```
 

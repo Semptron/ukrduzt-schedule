@@ -34,6 +34,10 @@ const String kReminderLeadMinutesPrefsKey = 'ukrduzt_reminder_lead_min_v1';
 /// Persisted last selected date so the app reopens on the day the user was
 /// looking at, not always "today". Stored as dd.MM.yyyy.
 const String kSelectedDatePrefsKey = 'ukrduzt_selected_date_v1';
+/// Cached bell schedule from GET /api/v1/bells ({"lesson":n,"start","end"}).
+/// Shown by the "Розклад дзвінків" bottom sheet; kBells below is the offline
+/// fallback when the endpoint has never been reachable.
+const String kBellsCachePrefsKey = 'ukrduzt_bells_cache_v1';
 
 /// "Today" is the portal's today (Europe/Kyiv), not the device's today.
 /// A student abroad on a phone set to local time would otherwise see the
@@ -52,6 +56,108 @@ DateTime kyivNow() {
 }
 
 String _scheduleCacheKey(String group) => 'ukrduzt_schedule_cache_$group';
+
+/// Пошук у списку груп: фільтр за підрядком без урахування регістру.
+/// Порожній (або з одних пробілів) запит повертає список без змін.
+/// Pure / top-level — юніт-тести + _GroupPickerSheet.
+List<String> filterGroups(List<String> groups, String query) {
+  final q = query.trim().toLowerCase();
+  if (q.isEmpty) return groups;
+  return groups.where((g) => g.toLowerCase().contains(q)).toList();
+}
+
+/// URI підписки на календар: схема webcal на ендпойнт /api/v1/schedule.ics
+/// з точною назвою групи. Її розуміють календарі Android та iOS — підписка
+/// оновлює пари автоматично після кожної синхронізації сервера з порталом.
+/// Повертає null, якщо base не http(s) (наприклад, сміттєва адреса в тесті).
+Uri? buildCalendarSubscribeUri(String apiBaseUrl, String group) {
+  final base = Uri.tryParse(apiBaseUrl.trim());
+  if (base == null || (base.scheme != 'http' && base.scheme != 'https')) {
+    return null;
+  }
+  final basePath = base.path.endsWith('/')
+      ? base.path.substring(0, base.path.length - 1)
+      : base.path;
+  return base.replace(
+    scheme: 'webcal',
+    path: '$basePath/api/v1/schedule.ics',
+    queryParameters: {'group': group},
+  );
+}
+
+/// Парсить відповідь GET /api/v1/bells
+/// ({"bells":[{"lesson":n,"start":"HH:MM","end":"HH:MM"}]}) у список BellSlot,
+/// відсортований за номером пари. Порожньо/сміття → [] (викличний код тоді
+/// падає на вбудовану таблицю kBells).
+List<BellSlot> parseBellsJson(dynamic decoded) {
+  if (decoded is! Map<String, dynamic>) return [];
+  final list = decoded['bells'];
+  if (list is! List) return [];
+  final out = <BellSlot>[];
+  for (final e in list) {
+    if (e is! Map) continue;
+    final num = e['lesson'] is int
+        ? e['lesson'] as int
+        : int.tryParse(e['lesson']?.toString() ?? '');
+    final start = (e['start'] ?? '').toString().trim();
+    final end = (e['end'] ?? '').toString().trim();
+    if (num == null || num <= 0 || start.isEmpty || end.isEmpty) continue;
+    out.add(BellSlot(number: num, start: start, end: end));
+  }
+  out.sort((a, b) => a.number.compareTo(b.number));
+  return out;
+}
+
+int? _hhmmToMinutes(String hhmm) {
+  final parts = hhmm.split(':');
+  if (parts.length != 2) return null;
+  final h = int.tryParse(parts[0]);
+  final m = int.tryParse(parts[1]);
+  if (h == null || m == null || h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return h * 60 + m;
+}
+
+/// Індекс слота дзвінків, що триває зараз за київським часом, або null —
+/// між парами / до першої / після останньої. [nowKyivWallclock] — момент
+/// київського часу (підходить kyivNow(): поля hour/minute — це Київ).
+/// Pure — юніт-тести + підсвітка в _BellsSheet.
+int? currentBellIndex(List<BellSlot> bells, DateTime nowKyivWallclock) {
+  final minutes = nowKyivWallclock.hour * 60 + nowKyivWallclock.minute;
+  for (var i = 0; i < bells.length; i++) {
+    final s = _hhmmToMinutes(bells[i].start);
+    final e = _hhmmToMinutes(bells[i].end);
+    if (s == null || e == null) continue;
+    if (minutes >= s && minutes < e) return i;
+  }
+  return null;
+}
+
+/// Індекс наступного слота (ще не почався), або null, коли всі пари вже
+/// почалися/минули. Pure — як і currentBellIndex.
+int? nextBellIndex(List<BellSlot> bells, DateTime nowKyivWallclock) {
+  final minutes = nowKyivWallclock.hour * 60 + nowKyivWallclock.minute;
+  for (var i = 0; i < bells.length; i++) {
+    final s = _hhmmToMinutes(bells[i].start);
+    if (s != null && minutes < s) return i;
+  }
+  return null;
+}
+
+/// Мінімальна та максимальна дата серед пар розкладу; null, коли дат немає
+/// або всі нечитабельні. Обмежує діапазон showDatePicker осмисленим періодом
+/// (типово — семестр/сесія), а не абстрактними ±роками. Pure.
+({DateTime first, DateTime last})? lessonDateRange(List<LessonModel> items) {
+  DateTime? first;
+  DateTime? last;
+  for (final item in items) {
+    final dt = _tryParseDdMmYyyy(item.date.trim());
+    if (dt == null) continue;
+    if (first == null || dt.isBefore(first)) first = dt;
+    if (last == null || dt.isAfter(last)) last = dt;
+  }
+  if (first == null || last == null) return null;
+  return (first: first, last: last);
+}
 
 bool _isValidGroupName(String raw) {
   final s = raw.trim();
@@ -331,7 +437,10 @@ class ScheduleScreen extends StatefulWidget {
   const ScheduleScreen({
     super.key,
     this.apiBaseUrl = kApiBaseUrl,
-    this.initialGroup = '101-ЛЛГ-з26',
+    // Порожній initialGroup (дефолт) = група не зашита в збірку: при першому
+    // запуску студент сам обирає групу в онбордингу з пошуком. Build-time
+    // пін через --dart-define=INITIAL_GROUP=... продовжує працювати.
+    this.initialGroup = '',
     this.deepLinkGroup,
   });
 
@@ -342,6 +451,9 @@ class ScheduleScreen extends StatefulWidget {
 class _ScheduleScreenState extends State<ScheduleScreen>
     with WidgetsBindingObserver {
   late String _selectedGroup;
+  /// Чи група вже обрана користувачем (або зашита в збірку). false означає
+  /// онбординг: розклад не завантажується, доки студент не обере групу.
+  bool _groupChosen = false;
   String? _selectedDate;
   bool _showAllDates = false;
   List<String> _groups = [];
@@ -427,6 +539,11 @@ class _ScheduleScreenState extends State<ScheduleScreen>
         _isValidGroupName(savedGroup)) {
       _selectedGroup = savedGroup.trim();
     }
+    // Група вважається обраною, якщо вона збережена користувачем або зашита
+    // в збірку через --dart-define=INITIAL_GROUP. Порожній _selectedGroup —
+    // це перший запуск: далі, після завантаження списку груп, покажемо
+    // онбординг-аркуш із пошуком (див. кінець цього методу).
+    _groupChosen = _selectedGroup.trim().isNotEmpty;
 
     // Restore the schedule source toggle (Розділ 1 портал / Розділ 2 офлайн).
     final savedSource = prefs.getString(kScheduleSourcePrefsKey);
@@ -473,7 +590,11 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     if (rawGroups != null && rawGroups.isNotEmpty) {
       _groups = _sanitizeGroups(jsonDecode(rawGroups) as List<dynamic>);
     }
-    if (!_groups.contains(_selectedGroup)) {
+    // Поточну групу тримаємо в списку, щоб кнопка вибору не показувала
+    // «усічений» перелік без неї. До онбордингу (порожня група) списку
+    // нічого не додаємо — він приходить із /api/v1/groups нижче.
+    if (_groupChosen && _selectedGroup.isNotEmpty &&
+        !_groups.contains(_selectedGroup)) {
       _groups = [_selectedGroup, ..._groups];
     }
 
@@ -495,6 +616,15 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     // _rescheduleReminders() (after fetch) is cheap and doesn't race the
     // user opening the reminder dialog.
     await ReminderService.instance.init();
+    // Онбординг: група ще не обрана. Розклад не тягаємо (запит із порожнім
+    // group безглуздий) — спершу модальний вибір групи з пошуком; вибір
+    // автоматично запускає _onGroupChanged → _fetchSchedule.
+    if (!_groupChosen) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      await _showGroupPickerSheet(mandatory: true);
+      return;
+    }
     await _fetchSchedule(prefs, showSpinnerIfEmpty: cachedLessons.isEmpty);
   }
 
@@ -745,23 +875,29 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     );
   }
 
-  Future<void> _fetchGroups(SharedPreferences prefs) async {
+  /// Завантажує список груп для поточного джерела. Повертає актуальний
+  /// [_groups] — це використовує кнопка «Оновити список» в аркуші вибору
+  /// групи, щоб показати свіжий перелік без закриття аркуша.
+  Future<List<String>> _fetchGroups(SharedPreferences prefs) async {
     try {
       final uri = Uri.parse(
         '${widget.apiBaseUrl}/api/v1/groups?source=${sourceQueryValue(_source)}',
       );
       final resp = await http.get(uri, headers: kHttpHeaders)
           .timeout(kMetadataTimeout);
-      if (resp.statusCode != 200 || !mounted) return;
+      if (resp.statusCode != 200 || !mounted) return _groups;
 
       final data = jsonDecode(resp.body) as Map<String, dynamic>;
       final rawList = (data['groups'] as List<dynamic>? ?? []);
       final list = _sanitizeGroups(rawList);
 
       if (list.isNotEmpty) {
-        final nextGroup = list.contains(_selectedGroup)
+        // Автопідстановка першої групи — лише коли група вже обрана і зникла
+        // зі свіжого списку (наприклад, зникла з порталу). До онбордингу
+        // вибір залишається за студентом: списку оновитися достатньо.
+        final nextGroup = !_groupChosen
             ? _selectedGroup
-            : list.first;
+            : (list.contains(_selectedGroup) ? _selectedGroup : list.first);
         final groupChanged = nextGroup != _selectedGroup;
 
         setState(() {
@@ -787,6 +923,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       debugPrint('_fetchGroups failed: $e');
       await reportException(e, stackTrace: st, hints: {'where': 'fetchGroups'});
     }
+    return _groups;
   }
 
   /// Switch the schedule source (Розділ 1 портал / Розділ 2 офлайн / усі).
@@ -875,7 +1012,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
               _loading = false;
               _offlineBanner = false;
               _error =
-                  'Для групи "$targetGroup" розклад наразі відсутній на сервері (HTTP 404). Оберіть іншу групу у верхньому списку.';
+                  'Для групи "$targetGroup" розклад наразі відсутній на сервері (HTTP 404). Оберіть іншу групу — тапніть по її назві зверху.';
             });
           }
           return;
@@ -955,6 +1092,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     final cached = _readCachedLessons(prefs, newGroup);
     if (!mounted) return;
     setState(() {
+      _groupChosen = true;
       _selectedGroup = newGroup;
       _lessons = cached;
       _selectedDate = _pickInitialDate(cached);
@@ -981,6 +1119,229 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     final prefs = await SharedPreferences.getInstance();
     setState(() => _error = null);
     await _fetchSchedule(prefs, showSpinnerIfEmpty: false);
+  }
+
+  /// Модальний вибір групи з пошуком. Два режими: онбординг при першому
+  /// запуску (mandatory — аркуш не закривається тапом повз, група має бути
+  /// обрана) і звичайний перемикач групи з AppBar. Повернуту групу передаємо
+  /// в _onGroupChanged — вона зберігає її, оновлює віджет і тягне розклад.
+  Future<void> _showGroupPickerSheet({bool mandatory = false}) async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      isDismissible: !mandatory,
+      enableDrag: !mandatory,
+      builder: (ctx) => _GroupPickerSheet(
+        groups: _groups,
+        currentGroup: _groupChosen ? _selectedGroup : null,
+        mandatory: mandatory,
+        onRefresh: () async =>
+            _fetchGroups(await SharedPreferences.getInstance()),
+      ),
+    );
+    if (picked == null || picked == _selectedGroup) return;
+    await _onGroupChanged(picked);
+  }
+
+  /// Вибір довільної дати календарем. Діапазон обмежено датами, які реально
+  /// є в завантаженому розкладі групи (семестр/сесія), — поза ним студенту
+  /// вибирати нічого. Коли розклад порожній, падаємо на симетричний рік
+  /// навколо сьогодні, щоб діалог усе одно відкривався.
+  Future<void> _pickDate() async {
+    final range = lessonDateRange(_lessons);
+    final today = _dateOnly(kyivToday());
+    final first = range?.first ?? today.add(const Duration(days: -365));
+    final last = range?.last ?? today.add(const Duration(days: 365));
+    DateTime initial = _tryParseDdMmYyyy(_selectedDate ?? '') ?? today;
+    if (initial.isBefore(first)) initial = first;
+    if (initial.isAfter(last)) initial = last;
+
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: first,
+      lastDate: last,
+      helpText: 'Оберіть дату розкладу',
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _showAllDates = false;
+      _selectedDate = _formatDateDdMmYyyy(picked);
+    });
+    await _persistSelectedDate();
+  }
+
+  /// Підписка на календар: відкриває webcal://…/api/v1/schedule.ics?group=…,
+  /// щоб системний календар сам оновлював пари після кожної синхронізації
+  /// сервера з порталом. HTTPS-варіант копіюється в буфер обміну як запасний
+  /// шлях для прошивок, де webcal-схема не відкриває календар.
+  Future<void> _showCalendarSubscribeDialog() async {
+    final webcal = buildCalendarSubscribeUri(widget.apiBaseUrl, _selectedGroup);
+    if (webcal == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Некоректна адреса сервера: ${widget.apiBaseUrl}'),
+        ),
+      );
+      return;
+    }
+    final httpsUrl = webcal.replace(scheme: 'https').toString();
+
+    final open = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Підписка на календар'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Додає розклад групи $_selectedGroup у календар телефону й '
+              'оновлює його автоматично після кожної зміни на порталі.',
+            ),
+            const SizedBox(height: 8),
+            Text(
+              truncateMeetingUrl(httpsUrl),
+              style: Theme.of(ctx).textTheme.bodySmall,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: httpsUrl));
+              Navigator.pop(ctx, false);
+            },
+            child: const Text('Скопіювати посилання'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Додати в календар'),
+          ),
+        ],
+      ),
+    );
+
+    if (open != true || !mounted) {
+      if (open == false && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Посилання скопійовано: $httpsUrl')),
+        );
+      }
+      return;
+    }
+    try {
+      final ok = await launchUrl(webcal, mode: LaunchMode.externalApplication);
+      if (!ok && mounted) {
+        await Clipboard.setData(ClipboardData(text: httpsUrl));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Календар не відкрив посилання — воно скопійовано: $httpsUrl',
+            ),
+          ),
+        );
+      }
+    } catch (e, st) {
+      await reportException(e, stackTrace: st,
+          hints: {'where': 'calendarSubscribe'});
+      if (!mounted) return;
+      await Clipboard.setData(ClipboardData(text: httpsUrl));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Не вдалося відкрити календар — посилання скопійовано: $httpsUrl',
+          ),
+        ),
+      );
+    }
+  }
+
+  /// Дзвінки: спершу кеш у SharedPreferences, потім GET /api/v1/bells, і
+  /// лише при повній невдачі — вбудована таблиця kBells (вона збігається з
+  /// порталною; ендпойнт потрібен, щоб зміна дзвінків долітала без
+  /// оновлення додатка). Кеш без строку давності: зміни дзвінків рідкі,
+  /// а «Оновити список» в інших аркушах тут нікого не хвилює.
+  Future<List<BellSlot>> _loadBells() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(kBellsCachePrefsKey);
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final parsed = parseBellsJson(jsonDecode(raw));
+        if (parsed.isNotEmpty) return parsed;
+      } catch (_) {
+        // Пошкоджений кеш — просто перечитаємо з сервера нижче.
+      }
+    }
+    try {
+      final uri = Uri.parse('${widget.apiBaseUrl}/api/v1/bells');
+      final resp =
+          await http.get(uri, headers: kHttpHeaders).timeout(kMetadataTimeout);
+      if (resp.statusCode == 200) {
+        final parsed = parseBellsJson(jsonDecode(resp.body));
+        if (parsed.isNotEmpty) {
+          await prefs.setString(
+            kBellsCachePrefsKey,
+            jsonEncode(
+              parsed
+                  .map((b) => {
+                        'lesson': b.number,
+                        'start': b.start,
+                        'end': b.end,
+                      })
+                  .toList(),
+            ),
+          );
+          return parsed;
+        }
+      }
+    } catch (e, st) {
+      debugPrint('_loadBells failed: $e');
+      await reportException(e, stackTrace: st, hints: {'where': 'loadBells'});
+    }
+    return kBells;
+  }
+
+  Future<void> _showBellsSheet() async {
+    final bells = await _loadBells();
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => _BellsSheet(bells: bells, nowKyiv: kyivNow()),
+    );
+  }
+
+  /// Тіло екрана до вибору групи: замість чужого розкладу (старий хардкод
+  /// «101-ЛЛГ-з26») студент бачить підказку й кнопку онбордингу. Тапом
+  /// повз модальний аркуш онбордингу повернутися сюди можна завжди.
+  Widget _buildGroupOnboardingBody() {
+    return RefreshIndicator(
+      onRefresh: () async =>
+          _fetchGroups(await SharedPreferences.getInstance()),
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.group_add, size: 48),
+              const SizedBox(height: 12),
+              const Text(
+                'Оберіть свою групу, щоб побачити розклад',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: () => _showGroupPickerSheet(mandatory: true),
+                icon: const Icon(Icons.search),
+                label: const Text('Обрати групу'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _openExternalUrl(String url) async {
@@ -1582,14 +1943,38 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     return Scaffold(
       appBar: AppBar(
         toolbarHeight: 48,
-        title: DropdownButtonHideUnderline(
-          child: DropdownButton<String>(
-            value: _groups.contains(_selectedGroup) ? _selectedGroup : null,
-            hint: Text(_selectedGroup),
-            items: _groups
-                .map((g) => DropdownMenuItem<String>(value: g, child: Text(g)))
-                .toList(),
-            onChanged: _onGroupChanged,
+        // Кнопка вибору групи з пошуком замість старого DropdownButton з 66
+        // пунктами: тап відкриває аркуш із полем фільтра. До онбордингу
+        // кнопка читається як заклик «Оберіть групу».
+        title: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: _showGroupPickerSheet,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    _groupChosen ? _selectedGroup : 'Оберіть групу',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 16.5,
+                      fontWeight: FontWeight.w600,
+                      color: _groupChosen
+                          ? null
+                          : Theme.of(context).colorScheme.primary,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 2),
+                Icon(
+                  Icons.keyboard_arrow_down,
+                  size: 20,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ],
+            ),
           ),
         ),
         actions: [
@@ -1609,14 +1994,52 @@ class _ScheduleScreenState extends State<ScheduleScreen>
             onPressed: () => _openExternalUrl(kMoodleUrl),
             icon: const Icon(Icons.school_outlined),
           ),
-          IconButton(
-            tooltip: 'Оновити розклад',
-            onPressed: () => _fetchSchedule(null),
-            icon: const Icon(Icons.refresh),
-          ),
+          // Оновлення й групові дії (підписка, дзвінки) мають сенс лише коли
+          // група обрана: до онбордингу вони б сформували запит із порожньою
+          // назвою групи, тому ховаємо їх разом із меню.
+          if (_groupChosen) ...[
+            IconButton(
+              tooltip: 'Оновити розклад',
+              onPressed: () => _fetchSchedule(null),
+              icon: const Icon(Icons.refresh),
+            ),
+            PopupMenuButton<String>(
+              tooltip: 'Ще',
+              onSelected: (v) {
+                if (v == 'bells') _showBellsSheet();
+                if (v == 'calendar') _showCalendarSubscribeDialog();
+              },
+              itemBuilder: (ctx) => const [
+                PopupMenuItem(
+                  value: 'bells',
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.access_time, size: 20),
+                      SizedBox(width: 12),
+                      Text('Розклад дзвінків'),
+                    ],
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'calendar',
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.event_repeat, size: 20),
+                      SizedBox(width: 12),
+                      Text('Підписка на календар'),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
-      body: Column(
+      body: !_groupChosen
+          ? _buildGroupOnboardingBody()
+          : Column(
         children: [
           // Розділ 1 (портал) / Розділ 2 (офлайн — завантажений куратором) /
           // усі (manual переважає над portal). Перемикання перевантажує і
@@ -1741,6 +2164,12 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                   visualDensity: VisualDensity.compact,
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
                   onSelected: (val) => setState(() => _showAllDates = val),
+                ),
+                IconButton(
+                  tooltip: 'Обрати дату',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _pickDate,
+                  icon: const Icon(Icons.calendar_month, size: 20),
                 ),
                 const Spacer(),
                 if (!_showAllDates && selectedDayLessons.isNotEmpty) ...[
@@ -2046,6 +2475,220 @@ class _ScheduleScreenState extends State<ScheduleScreen>
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Модальний аркуш вибору групи з пошуком: TextField фільтрує список на
+/// льоту (filterGroups, без мережі), тап по групі повертає її через
+/// Navigator.pop. «Оновити список» перечитує /api/v1/groups без закриття
+/// аркуша. Mandatory-режим (онбординг) сам аркуш не закриває — це керує
+/// showModalBottomSheet у _showGroupPickerSheet (isDismissible/enableDrag).
+class _GroupPickerSheet extends StatefulWidget {
+  final List<String> groups;
+  final String? currentGroup;
+  final bool mandatory;
+  final Future<List<String>> Function() onRefresh;
+
+  const _GroupPickerSheet({
+    required this.groups,
+    required this.onRefresh,
+    this.currentGroup,
+    this.mandatory = false,
+  });
+
+  @override
+  State<_GroupPickerSheet> createState() => _GroupPickerSheetState();
+}
+
+class _GroupPickerSheetState extends State<_GroupPickerSheet> {
+  String _query = '';
+  bool _refreshing = false;
+  /// Локальна копія списку: setState екрана не перебудовує аркуш (це окремий
+  /// маршрут), тому «Оновити список» підмінює список тут, локально.
+  late List<String> _groups = widget.groups;
+
+  @override
+  Widget build(BuildContext context) {
+    final visible = filterGroups(_groups, _query);
+    return SafeArea(
+      child: Padding(
+        // Клавіатура не перекриває поле пошуку: аркуш піднімається на її
+        // висоту (isScrollControlled: true у викликача).
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.of(context).viewInsets.bottom,
+        ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(context).size.height * 0.75,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                child: Text(
+                  widget.mandatory ? 'Оберіть свою групу' : 'Вибір групи',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: TextField(
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.search),
+                    hintText: 'Пошук: 101, ЛЛГ, ет-з26…',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  onChanged: (v) => setState(() => _query = v),
+                ),
+              ),
+              if (visible.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    children: [
+                      const Icon(Icons.search_off, size: 40, color: Colors.grey),
+                      const SizedBox(height: 8),
+                      Text(
+                        _groups.isEmpty
+                            ? 'Список груп ще не завантажено — перевірте інтернет'
+                            : 'Нічого не знайдено за «$_query»',
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: _refreshing ? null : _refresh,
+                        icon: _refreshing
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.refresh, size: 18),
+                        label: const Text('Оновити список'),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: visible.length,
+                    itemBuilder: (context, i) {
+                      final g = visible[i];
+                      final selected = g == widget.currentGroup;
+                      return ListTile(
+                        dense: true,
+                        visualDensity: VisualDensity.compact,
+                        leading: Icon(
+                          selected ? Icons.check_circle : Icons.circle_outlined,
+                          size: 20,
+                          color: selected
+                              ? Theme.of(context).colorScheme.primary
+                              : null,
+                        ),
+                        title: Text(g),
+                        onTap: () => Navigator.pop(context, g),
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _refresh() async {
+    setState(() => _refreshing = true);
+    try {
+      final fresh = await widget.onRefresh();
+      if (mounted) setState(() => _groups = fresh);
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
+}
+
+/// Розклад дзвінків з підсвіткою: слот, що триває, виділяється кольором і
+/// міткою «зараз», найближчий — міткою «наступна». [nowKyiv] — київський
+/// момент (kyivNow(): поля hour/minute — це Київ навіть з іншим поясом).
+class _BellsSheet extends StatelessWidget {
+  final List<BellSlot> bells;
+  final DateTime nowKyiv;
+
+  const _BellsSheet({required this.bells, required this.nowKyiv});
+
+  @override
+  Widget build(BuildContext context) {
+    final currentIdx = currentBellIndex(bells, nowKyiv);
+    final nextIdx = nextBellIndex(bells, nowKyiv);
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.7,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Text(
+                'Розклад дзвінків',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+                children: [
+                  for (var i = 0; i < bells.length; i++)
+                    ListTile(
+                      dense: true,
+                      visualDensity: VisualDensity.compact,
+                      leading: Text(
+                        '${bells[i].number}',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                        ),
+                      ),
+                      title: Text('${bells[i].start} – ${bells[i].end}'),
+                      tileColor: i == currentIdx
+                          ? Theme.of(context).colorScheme.primaryContainer
+                          : null,
+                      trailing: i == currentIdx
+                          ? const Text(
+                              'зараз',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            )
+                          : (i == nextIdx
+                              ? Text(
+                                  'наступна',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                                  ),
+                                )
+                              : null),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
