@@ -12,7 +12,7 @@ import 'package:ukrduzt_app/schedule_screen.dart';
 
 void main() {
   group('filterGroups', () {
-    final groups = ['101-ЛЛГ-з26', '104-ЕТ-з26', '201-ІКСТ-з25'];
+    final groups = ['101-ЛЛГ-з26', '104-ЕТ-з26', '201-ІКСТ-з25', 'CS-101-en'];
 
     test('empty query returns the list untouched', () {
       expect(filterGroups(groups, ''), groups);
@@ -21,8 +21,11 @@ void main() {
 
     test('substring match is case-insensitive for latin and cyrillic', () {
       expect(filterGroups(groups, 'ллг'), ['101-ЛЛГ-з26']);
-      expect(filterGroups(groups, 'ET-З'), ['104-ЕТ-з26']);
-      expect(filterGroups(groups, '101'), ['101-ЛЛГ-з26']);
+      // Запит теж кирилицею: пошук — точний за підрядком, без
+      // транслітерації, тому латинський 'ET' не збігається з кириличним 'ЕТ'.
+      expect(filterGroups(groups, 'ЕТ-З'), ['104-ЕТ-з26']);
+      expect(filterGroups(groups, 'cs-101'), ['CS-101-en']);
+      expect(filterGroups(groups, '101'), ['101-ЛЛГ-з26', 'CS-101-en']);
     });
 
     test('no match returns an empty list', () {
@@ -127,7 +130,10 @@ void main() {
     test('nextBellIndex finds the upcoming slot', () {
       expect(nextBellIndex(bells, DateTime.utc(2026, 11, 30, 8, 0)), 0);
       expect(nextBellIndex(bells, DateTime.utc(2026, 11, 30, 10, 25)), 1);
-      expect(nextBellIndex(bells, DateTime.utc(2026, 11, 30, 12, 30)), 2);
+      // 10:35 — друга пара вже триває (почалася о 10:30), тому наступна —
+      // третя. А о 12:30 третя пара сама триває: наступної немає (null).
+      expect(nextBellIndex(bells, DateTime.utc(2026, 11, 30, 10, 35)), 2);
+      expect(nextBellIndex(bells, DateTime.utc(2026, 11, 30, 12, 30)), isNull);
       expect(nextBellIndex(bells, DateTime.utc(2026, 11, 30, 23, 0)), isNull);
     });
   });
