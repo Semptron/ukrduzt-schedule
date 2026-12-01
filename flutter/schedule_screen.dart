@@ -22,58 +22,40 @@ const String kMoodleUrl = 'https://do.kart.edu.ua/';
 const String kZoomAppUrl = 'https://zoom.us/join';
 const String kMeetingsPrefsKey = 'ukrduzt_zoom_configs_v1';
 const String kNotesPrefsKey = 'ukrduzt_lesson_notes_v1';
+const String kHomeworkPrefsKey = 'ukrduzt_lesson_homework_v1';
+const String kMaterialsPrefsKey = 'ukrduzt_subject_materials_v1';
 const String kSelectedGroupPrefsKey = 'ukrduzt_selected_group_v1';
 const String kGroupsCachePrefsKey = 'ukrduzt_groups_cache_v2';
-
-/// Persisted schedule source so the user keeps "Розділ 2 — офлайн" after a
-/// restart. Stored as the ScheduleSource name (portal/manual/all).
 const String kScheduleSourcePrefsKey = 'ukrduzt_schedule_source_v1';
-
-/// Reminder lead minutes: how many minutes before a lesson the local
-/// notification fires. 0 = reminders disabled. Stored as a string so it
-/// survives a SharedPreferences round-trip on every platform.
 const String kReminderLeadMinutesPrefsKey = 'ukrduzt_reminder_lead_min_v1';
-
-/// Persisted last selected date so the app reopens on the day the user was
-/// looking at, not always "today". Stored as dd.MM.yyyy.
 const String kSelectedDatePrefsKey = 'ukrduzt_selected_date_v1';
-
-/// Cached bell schedule from GET /api/v1/bells ({"lesson":n,"start","end"}).
-/// Shown by the "Розклад дзвінків" bottom sheet; kBells below is the offline
-/// fallback when the endpoint has never been reachable.
 const String kBellsCachePrefsKey = 'ukrduzt_bells_cache_v1';
 
-/// "Today" is the portal's today (Europe/Kyiv), not the device's today.
-/// A student abroad on a phone set to local time would otherwise see the
-/// wrong day selected on first launch.
+const Color _kGoldLight = Color(0xFFE6C875);
+const Color _kGoldDark = Color(0xFFB5892E);
+const Color _kGoldText = Color(0xFFF3D98B);
+const Color _kCardBg = Color(0xFF171D2D);
+const Color _kChipBg = Color(0xFF1C2336);
+const Color _kBorderColor = Color(0xFF2F3952);
+
 DateTime kyivToday() {
   final utcNow = DateTime.now().toUtc();
-  // Floor to a whole day so a 23:30 Kyiv moment still counts as "today".
   final kyiv = utcNow.add(const Duration(hours: 2));
   return DateTime(kyiv.year, kyiv.month, kyiv.day);
 }
 
-/// Same as kyivToday but keeps the time component — used for the "live"
-/// lesson progress indicator, since lesson times (BELLS) are Kyiv time.
 DateTime kyivNow() {
   return DateTime.now().toUtc().add(const Duration(hours: 2));
 }
 
 String _scheduleCacheKey(String group) => 'ukrduzt_schedule_cache_$group';
 
-/// Пошук у списку груп: фільтр за підрядком без урахування регістру.
-/// Порожній (або з одних пробілів) запит повертає список без змін.
-/// Pure / top-level — юніт-тести + _GroupPickerSheet.
 List<String> filterGroups(List<String> groups, String query) {
   final q = query.trim().toLowerCase();
   if (q.isEmpty) return groups;
   return groups.where((g) => g.toLowerCase().contains(q)).toList();
 }
 
-/// URI підписки на календар: схема webcal на ендпойнт /api/v1/schedule.ics
-/// з точною назвою групи. Її розуміють календарі Android та iOS — підписка
-/// оновлює пари автоматично після кожної синхронізації сервера з порталом.
-/// Повертає null, якщо base не http(s) (наприклад, сміттєва адреса в тесті).
 Uri? buildCalendarSubscribeUri(String apiBaseUrl, String group) {
   final base = Uri.tryParse(apiBaseUrl.trim());
   if (base == null || (base.scheme != 'http' && base.scheme != 'https')) {
@@ -89,10 +71,6 @@ Uri? buildCalendarSubscribeUri(String apiBaseUrl, String group) {
   );
 }
 
-/// Парсить відповідь GET /api/v1/bells
-/// ({"bells":[{"lesson":n,"start":"HH:MM","end":"HH:MM"}]}) у список BellSlot,
-/// відсортований за номером пари (завжди не більше 8 пар). Порожньо/сміття → []
-/// (викличний код тоді падає на вбудовану таблицю kBells).
 List<BellSlot> parseBellsJson(dynamic decoded) {
   if (decoded is! Map<String, dynamic>) return [];
   final list = decoded['bells'];
@@ -105,13 +83,11 @@ List<BellSlot> parseBellsJson(dynamic decoded) {
         : int.tryParse(e['lesson']?.toString() ?? '');
     final start = (e['start'] ?? '').toString().trim();
     final end = (e['end'] ?? '').toString().trim();
-    if (num == null || num <= 0 || num > 8 || start.isEmpty || end.isEmpty) {
-      continue;
-    }
+    if (num == null || num <= 0 || start.isEmpty || end.isEmpty) continue;
     out.add(BellSlot(number: num, start: start, end: end));
   }
   out.sort((a, b) => a.number.compareTo(b.number));
-  return out.take(8).toList();
+  return out;
 }
 
 int? _hhmmToMinutes(String hhmm) {
@@ -123,10 +99,6 @@ int? _hhmmToMinutes(String hhmm) {
   return h * 60 + m;
 }
 
-/// Індекс слота дзвінків, що триває зараз за київським часом, або null —
-/// між парами / до першої / після останньої. [nowKyivWallclock] — момент
-/// київського часу (підходить kyivNow(): поля hour/minute — це Київ).
-/// Pure — юніт-тести + підсвітка в _BellsSheet.
 int? currentBellIndex(List<BellSlot> bells, DateTime nowKyivWallclock) {
   final minutes = nowKyivWallclock.hour * 60 + nowKyivWallclock.minute;
   for (var i = 0; i < bells.length; i++) {
@@ -138,8 +110,6 @@ int? currentBellIndex(List<BellSlot> bells, DateTime nowKyivWallclock) {
   return null;
 }
 
-/// Індекс наступного слота (ще не почався), або null, коли всі пари вже
-/// почалися/минули. Pure — як і currentBellIndex.
 int? nextBellIndex(List<BellSlot> bells, DateTime nowKyivWallclock) {
   final minutes = nowKyivWallclock.hour * 60 + nowKyivWallclock.minute;
   for (var i = 0; i < bells.length; i++) {
@@ -149,9 +119,6 @@ int? nextBellIndex(List<BellSlot> bells, DateTime nowKyivWallclock) {
   return null;
 }
 
-/// Мінімальна та максимальна дата серед пар розкладу; null, коли дат немає
-/// або всі нечитабельні. Обмежує діапазон showDatePicker осмисленим періодом
-/// (типово — семестр/сесія), а не абстрактними ±роками. Pure.
 ({DateTime first, DateTime last})? lessonDateRange(List<LessonModel> items) {
   DateTime? first;
   DateTime? last;
@@ -259,6 +226,32 @@ class ZoomAccessConfig {
   }
 }
 
+class StudyMaterialItem {
+  final String title;
+  final String urlOrNote;
+  final String addedAt;
+
+  const StudyMaterialItem({
+    required this.title,
+    required this.urlOrNote,
+    required this.addedAt,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'title': title,
+        'url_or_note': urlOrNote,
+        'added_at': addedAt,
+      };
+
+  factory StudyMaterialItem.fromJson(Map<String, dynamic> json) {
+    return StudyMaterialItem(
+      title: (json['title'] as String?) ?? 'Матеріал',
+      urlOrNote: (json['url_or_note'] as String?) ?? '',
+      addedAt: (json['added_at'] as String?) ?? '',
+    );
+  }
+}
+
 class LessonModel {
   final String date;
   final String group;
@@ -352,11 +345,6 @@ String? displayTeacher(String? raw) {
   return t;
 }
 
-/// Return the http(s) meeting URL the UI should render as an inline link, or
-/// null when the lesson has none. Strips whitespace and rejects anything that
-/// isn't a valid http/https URL (so a raw meeting code like "123 456 7890"
-/// does not become a broken link). Pure / top-level so the widget test can
-/// exercise it without pumping.
 String? visibleMeetingUrl(LessonModel lesson) {
   final raw = (lesson.serverMeetingUrl ?? '').trim();
   if (raw.isEmpty) return null;
@@ -366,10 +354,6 @@ String? visibleMeetingUrl(LessonModel lesson) {
   return raw;
 }
 
-/// Truncate a long URL for display inside a lesson card so a long Zoom join
-/// link with query params doesn't push the card to full width. Keeps the
-/// scheme + host visible; the cut point leaves an ellipsis. Pure so it is
-/// unit-tested directly.
 String truncateMeetingUrl(String url, {int maxLen = 48}) {
   if (url.length <= maxLen) return url;
   return '${url.substring(0, maxLen - 1)}…';
@@ -401,9 +385,6 @@ DateTime? _tryParseDdMmYyyy(String raw) {
 
 DateTime _dateOnly(DateTime dt) => DateTime(dt.year, dt.month, dt.day);
 
-/// Minutes between two "HH:MM" times on the same "dd.MM.yyyy" day. Returns
-/// null if either time is unparseable. Top-level so it is unit-testable
-/// without pumping a widget.
 int? gapMinutes(String dateDdMmYyyy, String prevEnd, String currStart) {
   final base = _tryParseDdMmYyyy(dateDdMmYyyy);
   if (base == null) return null;
@@ -422,9 +403,6 @@ int? gapMinutes(String dateDdMmYyyy, String prevEnd, String currStart) {
   return s.difference(e).inMinutes;
 }
 
-/// Format a naive Kyiv-local DateTime as an UTC iCalendar timestamp (Z),
-/// subtracting the fixed +2h Kyiv offset (UA has no DST since 2014). Used by
-/// the .ics export; top-level for unit tests.
 String icsFormatUtc(DateTime kyivWallclock) {
   final utc = kyivWallclock.subtract(const Duration(hours: 2));
   String two(int v) => v.toString().padLeft(2, '0');
@@ -435,19 +413,11 @@ String icsFormatUtc(DateTime kyivWallclock) {
 class ScheduleScreen extends StatefulWidget {
   final String apiBaseUrl;
   final String initialGroup;
-
-  /// Optional notifier that drives group selection from a ukrduzt:// deep
-  /// link. When the link changes, the screen switches to that group (and
-  /// persists it), so tapping a chat link while the app is open re-aims the
-  /// schedule. Defaults to the global DeepLinkService notifier from main.dart.
   final ValueNotifier<String?>? deepLinkGroup;
 
   const ScheduleScreen({
     super.key,
     this.apiBaseUrl = kApiBaseUrl,
-    // Порожній initialGroup (дефолт) = група не зашита в збірку: при першому
-    // запуску студент сам обирає групу в онбордингу з пошуком. Build-time
-    // пін через --dart-define=INITIAL_GROUP=... продовжує працювати.
     this.initialGroup = '',
     this.deepLinkGroup,
   });
@@ -459,23 +429,16 @@ class ScheduleScreen extends StatefulWidget {
 class _ScheduleScreenState extends State<ScheduleScreen>
     with WidgetsBindingObserver {
   late String _selectedGroup;
-
-  /// Чи група вже обрана користувачем (або зашита в збірку). false означає
-  /// онбординг: розклад не завантажується, доки студент не обере групу.
   bool _groupChosen = false;
   String? _selectedDate;
   bool _showAllDates = false;
   List<String> _groups = [];
   List<LessonModel> _lessons = [];
-
-  /// Which source the user is browsing: portal (Розділ 1), manual/offline
-  /// (Розділ 2 — завантажений куратором файл), or all. Persisted in prefs.
   ScheduleSource _source = ScheduleSource.all;
   Map<String, ZoomAccessConfig> _zoomConfigs = {};
   Map<String, String> _lessonNotes = {};
-
-  /// Reminder lead minutes (0 = off). Loaded from prefs in _initScreen and
-  /// applied to all upcoming lessons via _rescheduleReminders().
+  Map<String, String> _lessonHomework = {};
+  Map<String, List<StudyMaterialItem>> _subjectMaterials = {};
   int _reminderLeadMin = 0;
   bool _loading = true;
   bool _offlineBanner = false;
@@ -489,13 +452,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     WidgetsBinding.instance.addObserver(this);
     _selectedGroup = widget.initialGroup;
     _initScreen();
-    // The ticker only fires while the app is in the foreground (see
-    // didChangeAppLifecycleState). When backgrounded, it is cancelled so the
-    // device can sleep instead of rebuilding the "live" indicator off-screen.
     _startTicker();
-    // React to ukrduzt://group/<id> deep links. Default to the global
-    // DeepLinkService notifier; tests can pass their own. A null/empty
-    // value is ignored so clearing the notifier doesn't blank the screen.
     widget.deepLinkGroup?.addListener(_onDeepLinkGroupChanged);
   }
 
@@ -504,9 +461,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     if (notifier == null || !mounted) return;
     final group = notifier.value?.trim();
     if (group == null || group.isEmpty) return;
-    // Only switch if it's a group we actually know about; if the list isn't
-    // loaded yet, _onGroupChanged's isValid check still persists the choice
-    // and it gets applied once groups arrive.
     _onGroupChanged(group);
   }
 
@@ -527,8 +481,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       _ticker = null;
     } else if (state == AppLifecycleState.resumed) {
       _startTicker();
-      // Force a fresh "now" render immediately after returning from
-      // background so the "live" badge isn't stale by minutes.
       if (mounted) setState(() {});
     }
   }
@@ -550,13 +502,8 @@ class _ScheduleScreenState extends State<ScheduleScreen>
         _isValidGroupName(savedGroup)) {
       _selectedGroup = savedGroup.trim();
     }
-    // Група вважається обраною, якщо вона збережена користувачем або зашита
-    // в збірку через --dart-define=INITIAL_GROUP. Порожній _selectedGroup —
-    // це перший запуск: далі, після завантаження списку груп, покажемо
-    // онбординг-аркуш із пошуком (див. кінець цього методу).
     _groupChosen = _selectedGroup.trim().isNotEmpty;
 
-    // Restore the schedule source toggle (Розділ 1 портал / Розділ 2 офлайн).
     final savedSource = prefs.getString(kScheduleSourcePrefsKey);
     if (savedSource != null) {
       for (final s in ScheduleSource.values) {
@@ -567,14 +514,10 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       }
     }
 
-    // Restore the reminder lead-time setting (0 = off). Invalid / null falls
-    // back to off.
     final savedLead = prefs.getString(kReminderLeadMinutesPrefsKey);
     final parsedLead = savedLead == null ? null : int.tryParse(savedLead);
     _reminderLeadMin = (parsedLead == null || parsedLead < 0) ? 0 : parsedLead;
 
-    // Restore the last selected date so the app reopens on the day the user
-    // was viewing, not always "today". Validated against the cached dates.
     final savedDate = prefs.getString(kSelectedDatePrefsKey);
     if (savedDate != null && _tryParseDdMmYyyy(savedDate) != null) {
       _selectedDate = savedDate;
@@ -582,28 +525,52 @@ class _ScheduleScreenState extends State<ScheduleScreen>
 
     final rawMeetings = prefs.getString(kMeetingsPrefsKey);
     if (rawMeetings != null && rawMeetings.isNotEmpty) {
-      final decoded = jsonDecode(rawMeetings) as Map<String, dynamic>;
-      _zoomConfigs = decoded.map(
-        (k, v) => MapEntry(
-          k,
-          ZoomAccessConfig.fromJson(v as Map<String, dynamic>),
-        ),
-      );
+      try {
+        final decoded = jsonDecode(rawMeetings) as Map<String, dynamic>;
+        _zoomConfigs = decoded.map(
+          (k, v) => MapEntry(
+            k,
+            ZoomAccessConfig.fromJson(v as Map<String, dynamic>),
+          ),
+        );
+      } catch (_) {}
     }
 
     final rawNotes = prefs.getString(kNotesPrefsKey);
     if (rawNotes != null && rawNotes.isNotEmpty) {
-      final decoded = jsonDecode(rawNotes) as Map<String, dynamic>;
-      _lessonNotes = decoded.map((k, v) => MapEntry(k, v.toString()));
+      try {
+        final decoded = jsonDecode(rawNotes) as Map<String, dynamic>;
+        _lessonNotes = decoded.map((k, v) => MapEntry(k, v.toString()));
+      } catch (_) {}
+    }
+
+    final rawHomework = prefs.getString(kHomeworkPrefsKey);
+    if (rawHomework != null && rawHomework.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawHomework) as Map<String, dynamic>;
+        _lessonHomework = decoded.map((k, v) => MapEntry(k, v.toString()));
+      } catch (_) {}
+    }
+
+    final rawMaterials = prefs.getString(kMaterialsPrefsKey);
+    if (rawMaterials != null && rawMaterials.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawMaterials) as Map<String, dynamic>;
+        _subjectMaterials = decoded.map(
+          (k, v) => MapEntry(
+            k,
+            (v as List<dynamic>)
+                .map((e) => StudyMaterialItem.fromJson(e as Map<String, dynamic>))
+                .toList(),
+          ),
+        );
+      } catch (_) {}
     }
 
     final rawGroups = prefs.getString(kGroupsCachePrefsKey);
     if (rawGroups != null && rawGroups.isNotEmpty) {
       _groups = _sanitizeGroups(jsonDecode(rawGroups) as List<dynamic>);
     }
-    // Поточну групу тримаємо в списку, щоб кнопка вибору не показувала
-    // «усічений» перелік без неї. До онбордингу (порожня група) списку
-    // нічого не додаємо — він приходить із /api/v1/groups нижче.
     if (_groupChosen &&
         _selectedGroup.isNotEmpty &&
         !_groups.contains(_selectedGroup)) {
@@ -624,13 +591,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     }
 
     await _fetchGroups(prefs);
-    // Initialize the local-notification service up front so the first
-    // _rescheduleReminders() (after fetch) is cheap and doesn't race the
-    // user opening the reminder dialog.
     await ReminderService.instance.init();
-    // Онбординг: група ще не обрана. Розклад не тягаємо (запит із порожнім
-    // group безглуздий) — спершу модальний вибір групи з пошуком; вибір
-    // автоматично запускає _onGroupChanged → _fetchSchedule.
     if (!_groupChosen) {
       if (!mounted) return;
       setState(() => _loading = false);
@@ -756,14 +717,48 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     await prefs.setString(kNotesPrefsKey, jsonEncode(_lessonNotes));
   }
 
-  /// Re-schedules all local lesson reminders based on the current [_lessons]
-  /// and [_reminderLeadMin]. Called after a fresh fetch, after a source switch,
-  /// and after the user changes the lead-time setting. Cancels everything
-  /// first so stale lessons from a previous group/source don't linger.
-  ///
-  /// Only lessons at-or-after "now" get a notification; past lessons are
-  /// skipped (the service itself also refuses to schedule in the past, but
-  /// skipping here avoids spawning hundreds of no-op tasks).
+  Future<void> _saveHomework(LessonModel lesson, String? homework) async {
+    final key = buildNoteKey(lesson);
+    final cleaned = (homework ?? '').trim();
+
+    if (mounted) {
+      setState(() {
+        if (cleaned.isEmpty) {
+          _lessonHomework.remove(key);
+        } else {
+          _lessonHomework[key] = cleaned;
+        }
+      });
+    }
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(kHomeworkPrefsKey, jsonEncode(_lessonHomework));
+  }
+
+  String _materialSubjectKey(LessonModel lesson) =>
+      lesson.subject.trim().toLowerCase();
+
+  Future<void> _saveMaterials(
+    LessonModel lesson,
+    List<StudyMaterialItem> items,
+  ) async {
+    final key = _materialSubjectKey(lesson);
+    if (mounted) {
+      setState(() {
+        if (items.isEmpty) {
+          _subjectMaterials.remove(key);
+        } else {
+          _subjectMaterials[key] = items;
+        }
+      });
+    }
+    final prefs = await SharedPreferences.getInstance();
+    final encoded = _subjectMaterials.map(
+      (k, v) => MapEntry(k, v.map((e) => e.toJson()).toList()),
+    );
+    await prefs.setString(kMaterialsPrefsKey, jsonEncode(encoded));
+  }
+
   Future<void> _rescheduleReminders() async {
     if (_reminderLeadMin <= 0) {
       await ReminderService.instance.cancelAll();
@@ -789,22 +784,16 @@ class _ScheduleScreenState extends State<ScheduleScreen>
         leadMinutes: _reminderLeadMin,
       );
       id++;
-      // Cap at ~500 notifications: Android allows many but keeping it bounded
-      // protects against a runaway all-dates list.
       if (id > 500) break;
     }
   }
 
-  /// Persists the currently selected date so the app reopens on it next time.
-  /// No-op when the date is null (e.g. "all days" view, or before first load).
   Future<void> _persistSelectedDate() async {
     if (_selectedDate == null) return;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(kSelectedDatePrefsKey, _selectedDate!);
   }
 
-  /// Opens the reminder settings dialog. The user picks a lead time from
-  /// [off, 5, 10, 15, 30] minutes. Persists to prefs and re-schedules.
   Future<void> _showReminderSettingsDialog() async {
     final chosen = await showDialog<int>(
       context: context,
@@ -856,9 +845,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       },
     );
     if (chosen == null) return;
-    // Request permission the first time the user enables reminders. If they
-    // decline, we still persist the setting so toggling it on later (after
-    // granting permission via OS settings) just works.
     if (chosen > 0) {
       final granted = await ReminderService.instance.requestPermissions();
       if (!granted && mounted) {
@@ -888,17 +874,13 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     );
   }
 
-  /// Завантажує список груп для поточного джерела. Повертає актуальний
-  /// [_groups] — це використовує кнопка «Оновити список» в аркуші вибору
-  /// групи, щоб показати свіжий перелік без закриття аркуша.
   Future<List<String>> _fetchGroups(SharedPreferences prefs) async {
     try {
       final uri = Uri.parse(
         '${widget.apiBaseUrl}/api/v1/groups?source=${sourceQueryValue(_source)}',
       );
-      final resp = await http
-          .get(uri, headers: kHttpHeaders)
-          .timeout(kMetadataTimeout);
+      final resp =
+          await http.get(uri, headers: kHttpHeaders).timeout(kMetadataTimeout);
       if (resp.statusCode != 200 || !mounted) return _groups;
 
       final data = jsonDecode(resp.body) as Map<String, dynamic>;
@@ -906,9 +888,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       final list = _sanitizeGroups(rawList);
 
       if (list.isNotEmpty) {
-        // Автопідстановка першої групи — лише коли група вже обрана і зникла
-        // зі свіжого списку (наприклад, зникла з порталу). До онбордингу
-        // вибір залишається за студентом: списку оновитися достатньо.
         final nextGroup = !_groupChosen
             ? _selectedGroup
             : (list.contains(_selectedGroup) ? _selectedGroup : list.first);
@@ -930,27 +909,16 @@ class _ScheduleScreenState extends State<ScheduleScreen>
         }
       }
     } catch (e, st) {
-      // Swallow is intentional: groups list is best-effort and falls back to
-      // the cache. Log in debug so a misconfigured API URL is visible, and
-      // report so a misconfigured prod URL surfaces in Sentry without the
-      // user seeing an error.
       debugPrint('_fetchGroups failed: $e');
       await reportException(e, stackTrace: st, hints: {'where': 'fetchGroups'});
     }
     return _groups;
   }
 
-  /// Switch the schedule source (Розділ 1 портал / Розділ 2 офлайн / усі).
-  /// Persisted in prefs so it survives a restart, and re-fetches both the
-  /// group list and the current group's lessons — the manual source has a
-  /// different set of groups/teachers than the portal, so the lists must be
-  /// rebuilt or the dropdown would show groups that have no lessons here.
   Future<void> _changeSource(ScheduleSource next) async {
     if (next == _source) return;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(kScheduleSourcePrefsKey, next.name);
-    // Old source's lessons are no longer relevant — drop their reminders now
-    // so they don't fire after the user has switched away.
     await ReminderService.instance.cancelAll();
     setState(() {
       _source = next;
@@ -958,7 +926,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       _error = null;
       _lessons = [];
       _selectedDate = null;
-      // Drop the cached group list — it's source-specific.
       _groups = [];
     });
     await _fetchGroups(prefs);
@@ -1069,8 +1036,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
         if (attempt < retryDelays.length - 1) {
           continue;
         }
-        // Last attempt failed — report so a chronic parse/network failure
-        // shows up in Sentry. The UI already degrades to cache/offline.
         await reportException(e, stackTrace: st, hints: {
           'where': 'fetchSchedule',
           'group': targetGroup,
@@ -1099,8 +1064,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     if (newGroup == null || newGroup == _selectedGroup) return;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(kSelectedGroupPrefsKey, newGroup);
-    // Tell the home-screen widget the active group changed so it re-fetches
-    // /api/v1/widget/<group> and redraws. No-op on platforms with no widget.
     await publishGroupToWidget(newGroup, apiBaseUrl: widget.apiBaseUrl);
     await refreshWidget();
 
@@ -1136,10 +1099,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     await _fetchSchedule(prefs, showSpinnerIfEmpty: false);
   }
 
-  /// Модальний вибір групи з пошуком. Два режими: онбординг при першому
-  /// запуску (mandatory — аркуш не закривається тапом повз, група має бути
-  /// обрана) і звичайний перемикач групи з AppBar. Повернуту групу передаємо
-  /// в _onGroupChanged — вона зберігає її, оновлює віджет і тягне розклад.
   Future<void> _showGroupPickerSheet({bool mandatory = false}) async {
     final picked = await showModalBottomSheet<String>(
       context: context,
@@ -1158,10 +1117,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     await _onGroupChanged(picked);
   }
 
-  /// Вибір довільної дати календарем. Діапазон обмежено датами, які реально
-  /// є в завантаженому розкладі групи (семестр/сесія), — поза ним студенту
-  /// вибирати нічого. Коли розклад порожній, падаємо на симетричний рік
-  /// навколо сьогодні, щоб діалог усе одно відкривався.
   Future<void> _pickDate() async {
     final range = lessonDateRange(_lessons);
     final today = _dateOnly(kyivToday());
@@ -1186,10 +1141,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     await _persistSelectedDate();
   }
 
-  /// Підписка на календар: відкриває webcal://…/api/v1/schedule.ics?group=…,
-  /// щоб системний календар сам оновлював пари після кожної синхронізації
-  /// сервера з порталом. HTTPS-варіант копіюється в буфер обміну як запасний
-  /// шлях для прошивок, де webcal-схема не відкриває календар.
   Future<void> _showCalendarSubscribeDialog() async {
     final webcal = buildCalendarSubscribeUri(widget.apiBaseUrl, _selectedGroup);
     if (webcal == null) {
@@ -1258,11 +1209,8 @@ class _ScheduleScreenState extends State<ScheduleScreen>
         );
       }
     } catch (e, st) {
-      await reportException(
-        e,
-        stackTrace: st,
-        hints: {'where': 'calendarSubscribe'},
-      );
+      await reportException(e,
+          stackTrace: st, hints: {'where': 'calendarSubscribe'});
       if (!mounted) return;
       await Clipboard.setData(ClipboardData(text: httpsUrl));
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1275,18 +1223,14 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     }
   }
 
-  /// Дзвінки: спершу кеш у SharedPreferences, потім GET /api/v1/bells, і
-  /// лише при повній невдачі — вбудована таблиця kBells (завжди 8 пар).
   Future<List<BellSlot>> _loadBells() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(kBellsCachePrefsKey);
     if (raw != null && raw.isNotEmpty) {
       try {
         final parsed = parseBellsJson(jsonDecode(raw));
-        if (parsed.isNotEmpty) return parsed.take(8).toList();
-      } catch (_) {
-        // Пошкоджений кеш — просто перечитаємо з сервера нижче.
-      }
+        if (parsed.isNotEmpty) return parsed;
+      } catch (_) {}
     }
     try {
       final uri = Uri.parse('${widget.apiBaseUrl}/api/v1/bells');
@@ -1295,11 +1239,10 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       if (resp.statusCode == 200) {
         final parsed = parseBellsJson(jsonDecode(resp.body));
         if (parsed.isNotEmpty) {
-          final capped = parsed.take(8).toList();
           await prefs.setString(
             kBellsCachePrefsKey,
             jsonEncode(
-              capped
+              parsed
                   .map((b) => {
                         'lesson': b.number,
                         'start': b.start,
@@ -1308,14 +1251,14 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                   .toList(),
             ),
           );
-          return capped;
+          return parsed;
         }
       }
     } catch (e, st) {
       debugPrint('_loadBells failed: $e');
       await reportException(e, stackTrace: st, hints: {'where': 'loadBells'});
     }
-    return kBells.take(8).toList();
+    return kBells;
   }
 
   Future<void> _showBellsSheet() async {
@@ -1327,9 +1270,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     );
   }
 
-  /// Тіло екрана до вибору групи: замість чужого розкладу (старий хардкод
-  /// «101-ЛЛГ-з26») студент бачить підказку й кнопку онбордингу. Тапом
-  /// повз модальний аркуш онбордингу повернутися сюди можна завжди.
   Widget _buildGroupOnboardingBody() {
     return RefreshIndicator(
       onRefresh: () async =>
@@ -1340,7 +1280,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.group_add, size: 48),
+              const Icon(Icons.group_add, size: 48, color: _kGoldLight),
               const SizedBox(height: 12),
               const Text(
                 'Оберіть свою групу, щоб побачити розклад',
@@ -1396,12 +1336,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     );
   }
 
-  /// Inline clickable meeting link shown in the lesson card right under the
-  /// subject line. Renders the URL itself (truncated) as a blue underlined
-  /// tappable text with an "open in new" icon; a tap opens it in the external
-  /// browser / Zoom app via _openExternalUrl (LaunchMode.externalApplication).
-  /// Returns null when the lesson has no server-provided meeting URL, so the
-  /// caller can omit it cleanly.
   Widget? _buildMeetingLinkWidget(LessonModel lesson) {
     final raw = visibleMeetingUrl(lesson);
     if (raw == null) return null;
@@ -1417,30 +1351,22 @@ class _ScheduleScreenState extends State<ScheduleScreen>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Icon(
-                Icons.link,
-                size: 13,
-                color: Theme.of(context).colorScheme.primary,
-              ),
+              const Icon(Icons.link, size: 13, color: _kGoldLight),
               const SizedBox(width: 3),
               Flexible(
                 child: Text(
                   display,
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontSize: 12,
-                    color: Theme.of(context).colorScheme.primary,
+                    color: _kGoldLight,
                     decoration: TextDecoration.underline,
-                    decorationColor: Theme.of(context).colorScheme.primary,
+                    decorationColor: _kGoldLight,
                   ),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
               const SizedBox(width: 3),
-              Icon(
-                Icons.open_in_new,
-                size: 12,
-                color: Theme.of(context).colorScheme.primary,
-              ),
+              const Icon(Icons.open_in_new, size: 12, color: _kGoldLight),
             ],
           ),
         ),
@@ -1501,6 +1427,11 @@ class _ScheduleScreenState extends State<ScheduleScreen>
         }
       }
 
+      final hw = _lessonHomework[buildNoteKey(item)];
+      if (hw != null && hw.trim().isNotEmpty) {
+        buffer.writeln('📌 Завдання: ${hw.trim()}');
+      }
+
       final note = _lessonNotes[buildNoteKey(item)];
       if (note != null && note.trim().isNotEmpty) {
         buffer.writeln('📝 ${note.trim()}');
@@ -1513,9 +1444,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
   }
 
   Future<void> _shareDaySchedule(
-    String dateStr,
-    List<LessonModel> dayLessons,
-  ) async {
+      String dateStr, List<LessonModel> dayLessons) async {
     if (dayLessons.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('На $dateStr пар немає')),
@@ -1527,7 +1456,8 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     try {
       await Share.share(text);
     } catch (e, st) {
-      await reportException(e, stackTrace: st, hints: {'where': 'shareTelegram'});
+      await reportException(e,
+          stackTrace: st, hints: {'where': 'shareTelegram'});
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Не вдалося відкрити меню надсилання: $e')),
@@ -1535,20 +1465,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     }
   }
 
-  /// Builds an RFC 5545 iCalendar (.ics) for a set of lessons and shares it
-  /// via the system share sheet. The calendar app on the phone picks it up
-  /// and offers "Add to calendar" — one tap per event or the whole day.
-  ///
-  /// Times are emitted in UTC (the Z suffix), derived from Kyiv wallclock
-  /// (UTC+2, no DST in UA since 2014) so they land correctly on a phone in
-  /// any timezone. We deliberately do NOT use the device timezone: a student
-  /// abroad with a local-Sim clock still wants the event at the Kyiv hour
-  /// they actually have the lesson.
-  ///
-  /// No external icalendar dependency: .ics is plain text with CRLF line
-  /// endings, escaped commas/semicolons, and a DTSTAMP. share_plus's
-  /// Share.shareXFiles accepts XFile.fromData(bytes, filename) without
-  /// writing to disk first.
   String _buildIcs(List<LessonModel> lessons) {
     String esc(String s) => s
         .replaceAll(r'\', r'\\')
@@ -1568,9 +1484,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       ..writeln('METHOD:PUBLISH');
 
     for (final l in lessons) {
-      // Build a naive Kyiv-local datetime from the date + hhmm so the
-      // top-level icsFormatUtc (which subtracts the +2h offset) gets the
-      // right wallclock to convert.
       final base = _tryParseDdMmYyyy(l.date);
       if (base == null) continue;
       DateTime? at(String hhmm) {
@@ -1599,8 +1512,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       buf
         ..writeln('BEGIN:VEVENT')
         ..writeln(
-          'UID:ukrduzt-${l.date}-${l.lessonNumber}-$_selectedGroup@ukrduzt',
-        )
+            'UID:ukrduzt-${l.date}-${l.lessonNumber}-$_selectedGroup@ukrduzt')
         ..writeln('DTSTAMP:$stamp')
         ..writeln('DTSTART:${icsFormatUtc(start)}')
         ..writeln('DTEND:${icsFormatUtc(end)}')
@@ -1611,14 +1523,11 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     }
 
     buf.writeln('END:VCALENDAR');
-    // RFC 5545 mandates CRLF. StringBuffer.writeln uses LF, so replace.
     return buf.toString().replaceAll('\r\n', '\n').replaceAll('\n', '\r\n');
   }
 
   Future<void> _exportDayToCalendar(
-    String dateStr,
-    List<LessonModel> dayLessons,
-  ) async {
+      String dateStr, List<LessonModel> dayLessons) async {
     if (dayLessons.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('На $dateStr пар немає')),
@@ -1628,12 +1537,10 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     try {
       final ics = _buildIcs(dayLessons);
       final bytes = Uint8List.fromList(utf8.encode(ics));
-      final file = XFile.fromData(
-        bytes,
-        mimeType: 'text/calendar',
-        name: 'ukrduzt_$dateStr.ics',
-      );
-      await Share.shareXFiles([file], text: 'Розклад $_selectedGroup • $dateStr');
+      final file = XFile.fromData(bytes,
+          mimeType: 'text/calendar', name: 'ukrduzt_$dateStr.ics');
+      await Share.shareXFiles([file],
+          text: 'Розклад $_selectedGroup • $dateStr');
     } catch (e, st) {
       await reportException(e, stackTrace: st, hints: {'where': 'exportIcs'});
       if (!mounted) return;
@@ -1651,7 +1558,8 @@ class _ScheduleScreenState extends State<ScheduleScreen>
 
     String mode = current?.mode ?? 'link';
     final urlController = TextEditingController(text: current?.url ?? '');
-    final codeController = TextEditingController(text: current?.meetingCode ?? '');
+    final codeController =
+        TextEditingController(text: current?.meetingCode ?? '');
     final passController = TextEditingController(text: current?.password ?? '');
 
     final result = await showDialog<ZoomAccessConfig?>(
@@ -1670,14 +1578,15 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                 ),
                 if (lesson.teacher != null) ...[
                   const SizedBox(height: 2),
-                  Text(lesson.teacher!, style: Theme.of(ctx).textTheme.bodySmall),
+                  Text(lesson.teacher!,
+                      style: Theme.of(ctx).textTheme.bodySmall),
                 ],
                 if (!hasManualOverride && current != null) ...[
                   const SizedBox(height: 6),
                   Text(
                     'Підставлено автоматично з розкладу — можна відредагувати',
                     style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
-                          color: Theme.of(ctx).colorScheme.primary,
+                          color: _kGoldLight,
                         ),
                   ),
                 ],
@@ -1781,43 +1690,406 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     }
   }
 
-  Future<void> _showNoteDialog(LessonModel lesson) async {
-    final existing = _lessonNotes[buildNoteKey(lesson)] ?? '';
-    final controller = TextEditingController(text: existing);
+  Future<void> _showNoteAndHomeworkDialog(LessonModel lesson) async {
+    final key = buildNoteKey(lesson);
+    final hwController =
+        TextEditingController(text: _lessonHomework[key] ?? '');
+    final noteController = TextEditingController(text: _lessonNotes[key] ?? '');
 
-    final result = await showDialog<String?>(
+    final saved = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Нотатка до пари'),
-        content: TextField(
-          controller: controller,
-          maxLines: 3,
-          decoration: const InputDecoration(
-            hintText: 'Контрольна, завдання в Moodle, курсова...',
-            border: OutlineInputBorder(),
+        title: const Text('Завдання та нотатка'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: hwController,
+                maxLines: 2,
+                decoration: InputDecoration(
+                  labelText: 'Завдання / дедлайн',
+                  hintText: 'Напр.: Домашня робота №3 (до ${lesson.date.substring(0, 5)})',
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: noteController,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'Особиста нотатка',
+                  hintText: 'Контрольна, тема семінару, вимоги викладача...',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
           ),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx, null),
+            onPressed: () => Navigator.pop(ctx, false),
             child: const Text('Скасувати'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(ctx, controller.text),
+            onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Зберегти'),
           ),
         ],
       ),
     );
 
-    controller.dispose();
-
-    if (result != null && mounted) await _saveNote(lesson, result);
+    if (saved == true && mounted) {
+      await _saveHomework(lesson, hwController.text);
+      await _saveNote(lesson, noteController.text);
+    }
+    hwController.dispose();
+    noteController.dispose();
   }
 
-  /// Parses a lesson's wallclock time as a Kyiv-local moment, returned with
-  /// an *UTC* tag so it lines up with [kyivNow] (which is also "Kyiv
-  /// wallclock tagged UTC").
+  Future<void> _showMaterialsSheet(LessonModel lesson) async {
+    final key = _materialSubjectKey(lesson);
+    final currentList = List<StudyMaterialItem>.from(
+      _subjectMaterials[key] ?? const [],
+    );
+    final titleCtrl = TextEditingController();
+    final linkCtrl = TextEditingController();
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: _kCardBg,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => SafeArea(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              16,
+              16,
+              16 + MediaQuery.of(ctx).viewInsets.bottom,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.folder_special, color: _kGoldLight),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Матеріали • ${lesson.subject}',
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => _openExternalUrl(kMoodleUrl),
+                      icon: const Icon(Icons.school_outlined, size: 18),
+                      label: const Text('Moodle'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (currentList.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    child: Text(
+                      'Поки немає збережених файлів чи посилань для цього предмета. Додайте посилання на конспект, Google Drive чи PDF-методичку нижче.',
+                      style: TextStyle(fontSize: 13, color: Color(0xFFA6B0C3)),
+                    ),
+                  )
+                else
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 220),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: currentList.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 6),
+                      itemBuilder: (_, idx) {
+                        final item = currentList[idx];
+                        final isUrl = item.urlOrNote.startsWith('http://') ||
+                            item.urlOrNote.startsWith('https://');
+                        return Container(
+                          decoration: BoxDecoration(
+                            color: _kChipBg,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: _kBorderColor),
+                          ),
+                          child: ListTile(
+                            dense: true,
+                            leading: Icon(
+                              isUrl ? Icons.link : Icons.description_outlined,
+                              color: _kGoldLight,
+                            ),
+                            title: Text(
+                              item.title,
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                            subtitle: Text(
+                              item.urlOrNote,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            onTap: isUrl
+                                ? () => _openExternalUrl(item.urlOrNote)
+                                : () => _copyText(item.title, item.urlOrNote),
+                            trailing: IconButton(
+                              icon: const Icon(Icons.delete_outline, size: 20),
+                              onPressed: () async {
+                                setSheetState(() {
+                                  currentList.removeAt(idx);
+                                });
+                                await _saveMaterials(lesson, currentList);
+                              },
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: titleCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Назва матеріалу',
+                    hintText: 'Напр.: Методичка до практичної №3',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: linkCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Посилання або нотатка',
+                          hintText: 'https://drive.google.com/... або стор. 42',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: () async {
+                        final t = titleCtrl.text.trim();
+                        final u = linkCtrl.text.trim();
+                        if (t.isEmpty && u.isEmpty) return;
+                        setSheetState(() {
+                          currentList.add(
+                            StudyMaterialItem(
+                              title: t.isEmpty ? 'Матеріал' : t,
+                              urlOrNote: u.isEmpty ? t : u,
+                              addedAt: _formatDateDdMmYyyy(kyivToday()),
+                            ),
+                          );
+                          titleCtrl.clear();
+                          linkCtrl.clear();
+                        });
+                        await _saveMaterials(lesson, currentList);
+                      },
+                      child: const Text('Додати'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    titleCtrl.dispose();
+    linkCtrl.dispose();
+  }
+
+  Future<void> _showAiAssistantSheet(LessonModel lesson) async {
+    final key = buildNoteKey(lesson);
+    final hw = _lessonHomework[key] ?? '';
+    final note = _lessonNotes[key] ?? '';
+    final teacher = displayTeacher(lesson.teacher) ?? 'викладач не вказаний';
+    final type = (lesson.lessonType ?? 'заняття').trim();
+
+    String activeOutput = _buildAiPromptResponse(
+      mode: 'plan',
+      lesson: lesson,
+      homework: hw,
+      note: note,
+    );
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: _kCardBg,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.auto_awesome, color: _kGoldLight),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'AI-Асистент • ${lesson.subject}',
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Скопіювати відповідь',
+                      icon: const Icon(Icons.copy, size: 20),
+                      onPressed: () =>
+                          _copyText('Підказку AI-Асистента', activeOutput),
+                    ),
+                  ],
+                ),
+                Text(
+                  '${lesson.date} • ${lesson.lessonNumber} пара • $type • $teacher',
+                  style:
+                      const TextStyle(fontSize: 12, color: Color(0xFFA6B0C3)),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    ActionChip(
+                      avatar: const Icon(Icons.checklist, size: 16),
+                      label: const Text('План підготовки'),
+                      onPressed: () => setSheetState(() {
+                        activeOutput = _buildAiPromptResponse(
+                          mode: 'plan',
+                          lesson: lesson,
+                          homework: hw,
+                          note: note,
+                        );
+                      }),
+                    ),
+                    ActionChip(
+                      avatar: const Icon(Icons.quiz_outlined, size: 16),
+                      label: const Text('Питання до семінару'),
+                      onPressed: () => setSheetState(() {
+                        activeOutput = _buildAiPromptResponse(
+                          mode: 'questions',
+                          lesson: lesson,
+                          homework: hw,
+                          note: note,
+                        );
+                      }),
+                    ),
+                    ActionChip(
+                      avatar: const Icon(Icons.summarize_outlined, size: 16),
+                      label: const Text('Шпаргалка-чеклист'),
+                      onPressed: () => setSheetState(() {
+                        activeOutput = _buildAiPromptResponse(
+                          mode: 'checklist',
+                          lesson: lesson,
+                          homework: hw,
+                          note: note,
+                        );
+                      }),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  constraints: const BoxConstraints(maxHeight: 280),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: _kChipBg,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: _kBorderColor),
+                  ),
+                  child: SingleChildScrollView(
+                    child: SelectableText(
+                      activeOutput,
+                      style: const TextStyle(fontSize: 13.5, height: 1.45),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          await _saveNote(lesson, activeOutput);
+                          if (!ctx.mounted) return;
+                          Navigator.pop(ctx);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Збережено в нотатку до пари'),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                        label: const Text('Зберегти в нотатку'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: () => _openExternalUrl(kMoodleUrl),
+                        icon: const Icon(Icons.school_outlined, size: 18),
+                        label: const Text('Відкрити курс'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _buildAiPromptResponse({
+    required String mode,
+    required LessonModel lesson,
+    required String homework,
+    required String note,
+  }) {
+    final subject = lesson.subject;
+    final hwBlock = homework.isNotEmpty
+        ? '\n• Враховано активне завдання: «$homework».'
+        : '';
+    final noteBlock =
+        note.isNotEmpty ? '\n• Враховано вашу нотатку: «$note».' : '';
+
+    if (mode == 'questions') {
+      return 'Типові контрольні питання до пари «$subject»:\n'
+          '1. Які базові означення та теореми лежать в основі поточної теми?\n'
+          '2. Який алгоритм розв’язання типової задачі застосовується на практиці?\n'
+          '3. Які граничні умови або типові помилки виникають під час обчислень?\n'
+          '4. Як перевірити правильність отриманого результату?$hwBlock$noteBlock';
+    }
+    if (mode == 'checklist') {
+      return 'Швидкий чеклист перед підключенням (${lesson.timeStart}):\n'
+          '✓ Перевірити мікрофон, камеру та стабільність мережі.\n'
+          '✓ Відкрити методичні вказівки та курс «$subject» у Moodle.\n'
+          '✓ Підготувати чернетку або файл із виконаним завданням.$hwBlock$noteBlock';
+    }
+    return 'План експрес-підготовки до заняття «$subject» (${lesson.date} о ${lesson.timeStart}):\n'
+        '1. Повторити ключові формули та терміни попередньої лекції (15 хв).\n'
+        '2. Розібрати 2–3 приклади типових задач з методички (25 хв).\n'
+        '3. Зафіксувати 1–2 уточнювальні запитання викладачу (${displayTeacher(lesson.teacher) ?? 'за розкладом'}).$hwBlock$noteBlock';
+  }
+
   DateTime? _parseLessonDateTime(String dateDdMmYyyy, String hhmm) {
     final baseDate = _tryParseDdMmYyyy(dateDdMmYyyy);
     if (baseDate == null) return null;
@@ -1842,34 +2114,31 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     return (elapsed / total).clamp(0.0, 1.0);
   }
 
-  String _formatDurationHoursMinutes(int totalMinutes) {
-    if (totalMinutes < 60) return '$totalMinutes хв';
-    final hours = totalMinutes ~/ 60;
-    final minutes = totalMinutes % 60;
-    if (minutes == 0) return '$hours год';
-    return '$hours год $minutes хв';
-  }
-
   String _liveStatusText(LessonModel lesson) {
     final now = kyivNow();
     final start = _parseLessonDateTime(lesson.date, lesson.timeStart);
     final end = _parseLessonDateTime(lesson.date, lesson.timeEnd);
     if (start == null || end == null) {
-      return '${lesson.timeStart}\u2013${lesson.timeEnd}';
+      return '${lesson.timeStart}–${lesson.timeEnd}';
     }
 
     if (now.isAfter(start) && now.isBefore(end)) {
       final minsLeft = end.difference(now).inMinutes + 1;
-      return 'Йде зараз \u2022 до кінця ${_formatDurationHoursMinutes(minsLeft)}';
+      return 'Йде зараз • до кінця $minsLeft хв';
     }
     if (now.isBefore(start)) {
       final diff = start.difference(now);
       if (diff.inHours >= 24) {
         final days = diff.inDays;
-        return 'Заплановано (${lesson.date}, через $days дн.)';
+        return 'Заплановано (через $days дн.)';
+      }
+      final hours = diff.inHours;
+      final mins = diff.inMinutes % 60;
+      if (hours > 0) {
+        return 'Початок через $hours год $mins хв';
       }
       final minsToStart = diff.inMinutes + 1;
-      return 'Початок через ${_formatDurationHoursMinutes(minsToStart)}';
+      return 'Початок через $minsToStart хв';
     }
     return 'Завершено';
   }
@@ -1886,41 +2155,39 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     final label = h > 0
         ? '🪟 вікно $h год ${m.toString().padLeft(2, '0')} хв'
         : '🪟 вікно $m хв';
-    return Semantics(
-      label: 'Вікно між парами: $h год ${m.toString().padLeft(2, '0')} хвилин'
-          .replaceAll('0 год ', ''),
-      excludeSemantics: true,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(4, 6, 4, 4),
-        child: Row(
-          children: [
-            const Expanded(child: Divider(height: 1, thickness: 1)),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: Text(
-                label,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontStyle: FontStyle.italic,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 6, 4, 4),
+      child: Row(
+        children: [
+          const Expanded(child: Divider(height: 1, thickness: 1)),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontStyle: FontStyle.italic,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
             ),
-            const Expanded(child: Divider(height: 1, thickness: 1)),
-          ],
-        ),
+          ),
+          const Expanded(child: Divider(height: 1, thickness: 1)),
+        ],
       ),
     );
   }
 
-  LessonModel? _findActiveOrNextLesson(List<LessonModel> allLessons) {
-    final todayStr = _formatDateDdMmYyyy(kyivToday());
-    final todayItems = allLessons.where((l) => l.date.trim() == todayStr).toList()
-      ..sort((a, b) => a.lessonNumber.compareTo(b.lessonNumber));
-    if (todayItems.isEmpty) return null;
-
+  LessonModel? _findFeaturedLesson(List<LessonModel> allLessons) {
     final now = kyivNow();
-    for (final l in todayItems) {
+    final sorted = [...allLessons]..sort((a, b) {
+        final dtA = _parseLessonDateTime(a.date, a.timeStart) ??
+            DateTime.utc(2099, 1, 1);
+        final dtB = _parseLessonDateTime(b.date, b.timeStart) ??
+            DateTime.utc(2099, 1, 1);
+        return dtA.compareTo(dtB);
+      });
+
+    for (final l in sorted) {
       final start = _parseLessonDateTime(l.date, l.timeStart);
       final end = _parseLessonDateTime(l.date, l.timeEnd);
       if (start != null &&
@@ -1930,9 +2197,11 @@ class _ScheduleScreenState extends State<ScheduleScreen>
         return l;
       }
     }
-    for (final l in todayItems) {
+    for (final l in sorted) {
       final start = _parseLessonDateTime(l.date, l.timeStart);
-      if (start != null && now.isBefore(start)) return l;
+      if (start != null && now.isBefore(start)) {
+        return l;
+      }
     }
     return null;
   }
@@ -1950,10 +2219,310 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       return copy;
     }
 
-    final dayItems =
-        _lessons.where((l) => l.date.trim() == activeDate.trim()).toList()
-          ..sort((a, b) => a.lessonNumber.compareTo(b.lessonNumber));
+    final dayItems = _lessons
+        .where((l) => l.date.trim() == activeDate.trim())
+        .toList()
+      ..sort((a, b) => a.lessonNumber.compareTo(b.lessonNumber));
     return dayItems;
+  }
+
+  Widget _buildGoldGradientButton({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    double horizontalPadding = 14,
+    double verticalPadding = 8,
+  }) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(22),
+        child: Ink(
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: [_kGoldLight, _kGoldDark],
+              begin: Alignment.centerLeft,
+              end: Alignment.centerRight,
+            ),
+            borderRadius: BorderRadius.circular(22),
+            boxShadow: [
+              BoxShadow(
+                color: _kGoldDark.withValues(alpha: 0.35),
+                blurRadius: 8,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          padding: EdgeInsets.symmetric(
+            horizontal: horizontalPadding,
+            vertical: verticalPadding,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 17, color: const Color(0xFF1A1400)),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: const TextStyle(
+                  color: Color(0xFF1A1400),
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDarkPillButton({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    bool goldIcon = true,
+  }) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(22),
+        child: Ink(
+          decoration: BoxDecoration(
+            color: _kChipBg,
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: _kBorderColor, width: 1),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                icon,
+                size: 16,
+                color: goldIcon ? _kGoldLight : Colors.white70,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w500,
+                  fontSize: 12.5,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSourceSwitcher() {
+    Widget buildTab(ScheduleSource value, String label, {IconData? icon}) {
+      final selected = _source == value;
+      return Expanded(
+        child: GestureDetector(
+          onTap: () => _changeSource(value),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 8),
+            decoration: BoxDecoration(
+              gradient: selected
+                  ? const LinearGradient(
+                      colors: [_kGoldLight, _kGoldDark],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    )
+                  : null,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (icon != null) ...[
+                  Icon(
+                    icon,
+                    size: 15,
+                    color: selected ? const Color(0xFF1A1400) : Colors.white70,
+                  ),
+                  const SizedBox(width: 5),
+                ],
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: selected ? const Color(0xFF1A1400) : Colors.white70,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: _kChipBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: _kBorderColor),
+      ),
+      child: Row(
+        children: [
+          buildTab(ScheduleSource.portal, 'Розділ 1'),
+          buildTab(
+            ScheduleSource.manual,
+            'Розділ 2',
+            icon: Icons.description_outlined,
+          ),
+          buildTab(ScheduleSource.all, 'Усі'),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFeaturedCard(LessonModel lesson) {
+    final zoomCfg = _getZoomConfig(lesson);
+    final now = kyivNow();
+    final start = _parseLessonDateTime(lesson.date, lesson.timeStart);
+    final end = _parseLessonDateTime(lesson.date, lesson.timeEnd);
+    final isLiveNow = start != null &&
+        end != null &&
+        now.isAfter(start) &&
+        now.isBefore(end);
+
+    final metaSub = [
+      if (lesson.lessonType != null && lesson.lessonType!.trim().isNotEmpty)
+        lesson.lessonType!.trim(),
+      if (displayTeacher(lesson.teacher) != null)
+        displayTeacher(lesson.teacher)!,
+    ].join(' • ');
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFF232533), Color(0xFF171B29)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: _kGoldLight.withValues(alpha: 0.65),
+          width: 1.2,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: _kGoldDark.withValues(alpha: 0.18),
+            blurRadius: 16,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                isLiveNow ? 'ЗАРАЗ ІДЕ ПАРА' : 'НАСТУПНА ПАРА',
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.6,
+                  color: Color(0xFFD0D7E6),
+                ),
+              ),
+              const Spacer(),
+              if (zoomCfg != null || isLiveNow)
+                Row(
+                  children: const [
+                    Icon(Icons.videocam, size: 15, color: Color(0xFFA6B0C3)),
+                    SizedBox(width: 4),
+                    Text(
+                      'Zoom Live',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: Color(0xFFA6B0C3),
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Text(
+            '${lesson.lessonNumber} пара (${lesson.timeStart}–${lesson.timeEnd}) • ${lesson.subject}',
+            style: const TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+              color: Colors.white,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            _liveStatusText(lesson).toUpperCase(),
+            style: const TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              color: _kGoldText,
+            ),
+          ),
+          if (isLiveNow) ...[
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: _lessonProgress(lesson),
+                minHeight: 4,
+                backgroundColor: Colors.white12,
+                color: _kGoldLight,
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              _buildGoldGradientButton(
+                icon: Icons.videocam,
+                label: 'Приєднатися до Zoom',
+                onTap: () {
+                  if (zoomCfg != null) {
+                    _launchZoom(zoomCfg);
+                  } else {
+                    _showZoomDialog(lesson);
+                  }
+                },
+              ),
+              const SizedBox(width: 10),
+              if (metaSub.isNotEmpty)
+                Expanded(
+                  child: Text(
+                    metaSub,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.right,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: Color(0xFFB5BFCF),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -1962,51 +2531,55 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     final todayStr = _formatDateDdMmYyyy(kyivToday());
     final activeDate = _selectedDate ?? todayStr;
     final visibleLessons = _buildVisibleLessons(activeDate);
-    final featuredLesson = _findActiveOrNextLesson(_lessons);
+    final featuredLesson = _findFeaturedLesson(_lessons);
     final selectedDayLessons = _lessons
         .where((l) => l.date.trim() == activeDate.trim())
         .toList()
       ..sort((a, b) => a.lessonNumber.compareTo(b.lessonNumber));
 
-    return SafeArea(
-      top: false,
-      bottom: false,
-      child: Scaffold(
-        appBar: AppBar(
-          toolbarHeight: 48,
-          title: InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: _showGroupPickerSheet,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Flexible(
-                    child: Text(
-                      _groupChosen ? _selectedGroup : 'Оберіть групу',
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 16.5,
-                        fontWeight: FontWeight.w600,
-                        color: _groupChosen
-                            ? null
-                            : Theme.of(context).colorScheme.primary,
-                      ),
+    return Scaffold(
+      appBar: AppBar(
+        toolbarHeight: 52,
+        title: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: _showGroupPickerSheet,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    _groupChosen ? _selectedGroup : 'Оберіть групу',
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
                     ),
                   ),
-                  const SizedBox(width: 2),
-                  Icon(
-                    Icons.keyboard_arrow_down,
-                    size: 20,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 4),
+                const Icon(
+                  Icons.keyboard_arrow_down,
+                  size: 20,
+                  color: _kGoldLight,
+                ),
+              ],
             ),
           ),
-          actions: [
-            IconButton(
+        ),
+        actions: [
+          Container(
+            margin: const EdgeInsets.symmetric(vertical: 6),
+            decoration: BoxDecoration(
+              color: const Color(0xFF282318),
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: _kGoldLight.withValues(alpha: 0.45),
+              ),
+            ),
+            child: IconButton(
               tooltip: _reminderLeadMin == 0
                   ? 'Увімкнути нагадування'
                   : 'Нагадування: $_reminderLeadMin хв',
@@ -2014,684 +2587,646 @@ class _ScheduleScreenState extends State<ScheduleScreen>
               icon: Icon(
                 _reminderLeadMin == 0
                     ? Icons.notifications_outlined
-                    : Icons.notifications_active_outlined,
+                    : Icons.notifications_active,
+                color: _kGoldLight,
+                size: 21,
               ),
             ),
+          ),
+          IconButton(
+            tooltip: 'Відкрити Moodle',
+            onPressed: () => _openExternalUrl(kMoodleUrl),
+            icon: const Icon(Icons.school_outlined, color: Colors.white70),
+          ),
+          if (_groupChosen) ...[
             IconButton(
-              tooltip: 'Відкрити Moodle',
-              onPressed: () => _openExternalUrl(kMoodleUrl),
-              icon: const Icon(Icons.school_outlined),
+              tooltip: 'Оновити розклад',
+              onPressed: () => _fetchSchedule(null),
+              icon: const Icon(Icons.refresh, color: Colors.white70),
             ),
-            if (_groupChosen) ...[
-              IconButton(
-                tooltip: 'Оновити розклад',
-                onPressed: () => _fetchSchedule(null),
-                icon: const Icon(Icons.refresh),
-              ),
-              PopupMenuButton<String>(
-                tooltip: 'Ще',
-                onSelected: (v) {
-                  if (v == 'bells') _showBellsSheet();
-                  if (v == 'calendar') _showCalendarSubscribeDialog();
-                },
-                itemBuilder: (ctx) => const [
-                  PopupMenuItem(
-                    value: 'bells',
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.access_time, size: 20),
-                        SizedBox(width: 12),
-                        Text('Розклад дзвінків'),
-                      ],
-                    ),
+            PopupMenuButton<String>(
+              tooltip: 'Ще',
+              icon: const Icon(Icons.more_vert, color: Colors.white70),
+              onSelected: (v) {
+                if (v == 'bells') _showBellsSheet();
+                if (v == 'calendar') _showCalendarSubscribeDialog();
+              },
+              itemBuilder: (ctx) => const [
+                PopupMenuItem(
+                  value: 'bells',
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.access_time, size: 20),
+                      SizedBox(width: 12),
+                      Text('Розклад дзвінків'),
+                    ],
                   ),
-                  PopupMenuItem(
-                    value: 'calendar',
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.event_repeat, size: 20),
-                        SizedBox(width: 12),
-                        Text('Підписка на календар'),
-                      ],
-                    ),
+                ),
+                PopupMenuItem(
+                  value: 'calendar',
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.event_repeat, size: 20),
+                      SizedBox(width: 12),
+                      Text('Підписка на календар'),
+                    ],
                   ),
-                ],
-              ),
-            ],
+                ),
+              ],
+            ),
           ],
-        ),
-        body: !_groupChosen
-            ? _buildGroupOnboardingBody()
-            : Column(
-                children: [
+        ],
+      ),
+      body: !_groupChosen
+          ? _buildGroupOnboardingBody()
+          : Column(
+              children: [
+                _buildSourceSwitcher(),
+                if (_source == ScheduleSource.manual || _offlineBanner)
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(10, 6, 10, 4),
-                    child: SegmentedButton<ScheduleSource>(
-                      style: SegmentedButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 0,
-                        ),
-                        textStyle: const TextStyle(fontSize: 12.5),
-                      ),
-                      segments: const [
-                        ButtonSegment(
-                          value: ScheduleSource.portal,
-                          label: Text('Розділ 1'),
-                          icon: Icon(Icons.public, size: 16),
-                        ),
-                        ButtonSegment(
-                          value: ScheduleSource.manual,
-                          label: Text('Розділ 2'),
-                          icon: Icon(Icons.offline_share_outlined, size: 16),
-                        ),
-                        ButtonSegment(
-                          value: ScheduleSource.all,
-                          label: Text('Усі'),
-                          icon: Icon(Icons.layers_outlined, size: 16),
+                    padding: const EdgeInsets.fromLTRB(14, 2, 14, 4),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Flexible(
+                          child: Text.rich(
+                            TextSpan(
+                              children: [
+                                TextSpan(
+                                  text: _source == ScheduleSource.manual
+                                      ? 'Режим офлайн: завантажено куратором '
+                                      : 'Офлайн-кеш: збережений розклад ',
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    color: Color(0xFFA6B0C3),
+                                  ),
+                                ),
+                                const TextSpan(
+                                  text: '⚡ Преміум підключено',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: _kGoldText,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            textAlign: TextAlign.center,
+                          ),
                         ),
                       ],
-                      selected: {_source},
-                      onSelectionChanged: (sel) {
-                        if (sel.isNotEmpty) _changeSource(sel.first);
-                      },
-                      showSelectedIcon: false,
                     ),
                   ),
-                  if (_source == ScheduleSource.manual)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          'Офлайн: лише завантажені куратором файли. Групи та '
-                          'викладачі беруться з них, а не з порталу.',
-                          style: Theme.of(context).textTheme.bodySmall,
+                if (featuredLesson != null) _buildFeaturedCard(featuredLesson),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
+                  child: Row(
+                    children: [
+                      _buildDarkPillButton(
+                        icon: Icons.today_outlined,
+                        label: 'Сьогодні',
+                        goldIcon: false,
+                        onTap: () {
+                          setState(() {
+                            _showAllDates = false;
+                            _selectedDate = todayStr;
+                          });
+                          _persistSelectedDate();
+                        },
+                      ),
+                      const SizedBox(width: 8),
+                      GestureDetector(
+                        onTap: () =>
+                            setState(() => _showAllDates = !_showAllDates),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _showAllDates
+                                ? const Color(0xFF2E2818)
+                                : _kChipBg,
+                            borderRadius: BorderRadius.circular(22),
+                            border: Border.all(
+                              color:
+                                  _showAllDates ? _kGoldLight : _kBorderColor,
+                            ),
+                          ),
+                          child: Text(
+                            'Усі дні',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                              color:
+                                  _showAllDates ? _kGoldText : Colors.white,
+                            ),
+                          ),
                         ),
                       ),
+                      const SizedBox(width: 8),
+                      InkWell(
+                        onTap: _pickDate,
+                        borderRadius: BorderRadius.circular(18),
+                        child: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: _kChipBg,
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(color: _kBorderColor),
+                          ),
+                          child: const Icon(
+                            Icons.calendar_month,
+                            size: 18,
+                            color: _kGoldLight,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (!_showAllDates && selectedDayLessons.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: _buildDarkPillButton(
+                            icon: Icons.calendar_month_outlined,
+                            label: 'У календар',
+                            onTap: () => _exportDayToCalendar(
+                                activeDate, selectedDayLessons),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _buildDarkPillButton(
+                            icon: Icons.send_outlined,
+                            label: 'Telegram',
+                            onTap: () => _shareDaySchedule(
+                                activeDate, selectedDayLessons),
+                          ),
+                        ),
+                      ],
                     ),
-                  if (_offlineBanner)
-                    Container(
-                      width: double.infinity,
-                      color: Theme.of(context).colorScheme.secondaryContainer,
+                  ),
+                if (!_showAllDates && dates.isNotEmpty)
+                  SizedBox(
+                    height: 44,
+                    child: ListView.separated(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 12,
-                        vertical: 6,
+                        vertical: 4,
                       ),
-                      child: const Text(
-                        'Офлайн-режим: показано збережений розклад',
-                        style: TextStyle(fontSize: 12),
-                      ),
-                    ),
-                  if (featuredLesson != null)
-                    Card(
-                      margin: const EdgeInsets.fromLTRB(10, 8, 10, 4),
-                      color: Theme.of(context).colorScheme.primaryContainer,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              _liveStatusText(featuredLesson).toUpperCase(),
-                              style: const TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              '${featuredLesson.lessonNumber} пара (${featuredLesson.timeStart}\u2013${featuredLesson.timeEnd}) \u2022 ${featuredLesson.subject}',
-                              style: const TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            LinearProgressIndicator(
-                              value: _lessonProgress(featuredLesson),
-                            ),
-                            if (_buildMeetingLinkWidget(featuredLesson)
-                                case final Widget linkWidget)
-                              linkWidget,
-                            if (_getZoomConfig(featuredLesson) != null) ...[
-                              const SizedBox(height: 6),
-                              FilledButton.icon(
-                                onPressed: () =>
-                                    _launchZoom(_getZoomConfig(featuredLesson)!),
-                                icon: const Icon(Icons.videocam, size: 16),
-                                label: const Text('Zoom'),
-                                style: FilledButton.styleFrom(
-                                  visualDensity: VisualDensity.compact,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 0,
-                                  ),
-                                  textStyle: const TextStyle(fontSize: 13),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
-                    child: Row(
-                      children: [
-                        ActionChip(
-                          label: const Text('Сьогодні'),
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 0,
-                          ),
-                          labelStyle: const TextStyle(fontSize: 12),
-                          onPressed: () {
+                      scrollDirection: Axis.horizontal,
+                      itemCount: dates.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 8),
+                      itemBuilder: (context, idx) {
+                        final d = dates[idx];
+                        final selected = d == activeDate;
+                        return GestureDetector(
+                          onTap: () {
                             setState(() {
                               _showAllDates = false;
-                              _selectedDate = todayStr;
+                              _selectedDate = d;
                             });
                             _persistSelectedDate();
                           },
-                        ),
-                        const SizedBox(width: 6),
-                        FilterChip(
-                          label: const Text('Усі дні'),
-                          selected: _showAllDates,
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 0,
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 160),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 7,
+                            ),
+                            decoration: BoxDecoration(
+                              gradient: selected
+                                  ? const LinearGradient(
+                                      colors: [_kGoldLight, _kGoldDark],
+                                      begin: Alignment.centerLeft,
+                                      end: Alignment.centerRight,
+                                    )
+                                  : null,
+                              color: selected ? null : _kChipBg,
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                color: selected ? _kGoldLight : _kBorderColor,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (selected) ...[
+                                  const Icon(
+                                    Icons.check,
+                                    size: 15,
+                                    color: Color(0xFF1A1400),
+                                  ),
+                                  const SizedBox(width: 5),
+                                ],
+                                Text(
+                                  d == todayStr ? '$d (сьогодні)' : d,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: selected
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                    color: selected
+                                        ? const Color(0xFF1A1400)
+                                        : Colors.white,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                          labelStyle: const TextStyle(fontSize: 12),
-                          onSelected: (val) =>
-                              setState(() => _showAllDates = val),
-                        ),
-                        const SizedBox(width: 4),
-                        IconButton(
-                          tooltip: 'Обрати дату',
-                          visualDensity: VisualDensity.compact,
-                          constraints: const BoxConstraints(
-                            minWidth: 34,
-                            minHeight: 34,
-                          ),
-                          padding: EdgeInsets.zero,
-                          onPressed: _pickDate,
-                          icon: const Icon(Icons.calendar_month, size: 20),
-                        ),
-                      ],
+                        );
+                      },
                     ),
                   ),
-                  if (!_showAllDates && selectedDayLessons.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(10, 4, 10, 0),
-                      child: Row(
-                        children: [
-                          ActionChip(
-                            avatar: const Icon(
-                              Icons.calendar_month_outlined,
-                              size: 15,
-                            ),
-                            label: const Text('У календар'),
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 0,
-                            ),
-                            labelStyle: const TextStyle(fontSize: 12),
-                            onPressed: () => _exportDayToCalendar(
-                              activeDate,
-                              selectedDayLessons,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          ActionChip(
-                            avatar: const Icon(
-                              Icons.send_outlined,
-                              size: 15,
-                            ),
-                            label: const Text('Telegram'),
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 0,
-                            ),
-                            labelStyle: const TextStyle(fontSize: 12),
-                            onPressed: () => _shareDaySchedule(
-                              activeDate,
-                              selectedDayLessons,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  if (!_showAllDates && dates.isNotEmpty)
-                    SizedBox(
-                      height: 40,
-                      child: ListView.separated(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        scrollDirection: Axis.horizontal,
-                        itemCount: dates.length,
-                        separatorBuilder: (_, __) => const SizedBox(width: 6),
-                        itemBuilder: (context, idx) {
-                          final d = dates[idx];
-                          final selected = d == activeDate;
-                          return ChoiceChip(
-                            label: Text(d == todayStr ? '$d (сьогодні)' : d),
-                            selected: selected,
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 0,
-                            ),
-                            labelStyle: const TextStyle(fontSize: 12.5),
-                            onSelected: (_) {
-                              setState(() {
-                                _showAllDates = false;
-                                _selectedDate = d;
-                              });
-                              _persistSelectedDate();
-                            },
-                          );
-                        },
-                      ),
-                    ),
-                  Expanded(
-                    child: RefreshIndicator(
-                      onRefresh: _handleRefresh,
-                      child: _loading
-                          ? const Center(child: CircularProgressIndicator())
-                          : _error != null
-                              ? Center(
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(16),
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        const Icon(
-                                          Icons.cloud_off,
-                                          size: 48,
-                                          color: Colors.grey,
-                                        ),
-                                        const SizedBox(height: 12),
-                                        Text(
-                                          _error!,
-                                          textAlign: TextAlign.center,
-                                        ),
-                                        const SizedBox(height: 16),
-                                        FilledButton.icon(
-                                          onPressed: _retryFetch,
-                                          icon: const Icon(Icons.refresh),
-                                          label: const Text('Спробувати знову'),
-                                        ),
-                                      ],
-                                    ),
+                Expanded(
+                  child: RefreshIndicator(
+                    onRefresh: _handleRefresh,
+                    child: _loading
+                        ? const Center(child: CircularProgressIndicator())
+                        : _error != null
+                            ? Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(16),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(
+                                        Icons.cloud_off,
+                                        size: 48,
+                                        color: Colors.grey,
+                                      ),
+                                      const SizedBox(height: 12),
+                                      Text(
+                                        _error!,
+                                        textAlign: TextAlign.center,
+                                      ),
+                                      const SizedBox(height: 16),
+                                      FilledButton.icon(
+                                        onPressed: _retryFetch,
+                                        icon: const Icon(Icons.refresh),
+                                        label: const Text('Спробувати знову'),
+                                      ),
+                                    ],
                                   ),
-                                )
-                              : visibleLessons.isEmpty
-                                  ? Center(
-                                      child: Padding(
-                                        padding: const EdgeInsets.all(24),
-                                        child: Column(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            const Icon(
-                                              Icons.event_available,
-                                              size: 48,
+                                ),
+                              )
+                            : visibleLessons.isEmpty
+                                ? Center(
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(24),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Icon(Icons.event_available,
+                                              size: 48),
+                                          const SizedBox(height: 12),
+                                          Text(
+                                            'Цього дня ($activeDate) ви вільні',
+                                            style: const TextStyle(
+                                              fontSize: 16,
+                                              fontWeight: FontWeight.w600,
                                             ),
-                                            const SizedBox(height: 12),
-                                            Text(
-                                              'Цього дня ($activeDate) ви вільні',
-                                              style: const TextStyle(
-                                                fontSize: 16,
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                              textAlign: TextAlign.center,
-                                            ),
-                                            const SizedBox(height: 12),
-                                            OutlinedButton(
-                                              onPressed: () => setState(
-                                                () => _showAllDates = true,
-                                              ),
-                                              child: const Text(
-                                                'Показати всі дні',
-                                              ),
-                                            ),
-                                          ],
-                                        ),
+                                            textAlign: TextAlign.center,
+                                          ),
+                                          const SizedBox(height: 12),
+                                          OutlinedButton(
+                                            onPressed: () => setState(
+                                                () => _showAllDates = true),
+                                            child:
+                                                const Text('Показати всі дні'),
+                                          ),
+                                        ],
                                       ),
-                                    )
-                                  : ListView.builder(
-                                      padding: const EdgeInsets.fromLTRB(
-                                        10,
-                                        4,
-                                        10,
-                                        12,
-                                      ),
-                                      itemCount: visibleLessons.length,
-                                      itemBuilder: (context, index) {
-                                        final item = visibleLessons[index];
-                                        final zoomCfg = _getZoomConfig(item);
-                                        final note =
-                                            _lessonNotes[buildNoteKey(item)];
-                                        final metaParts = <String>[
-                                          '${item.lessonNumber} пара (${item.timeStart}–${item.timeEnd})',
-                                          if (item.lessonType != null &&
-                                              item.lessonType!
-                                                  .trim()
-                                                  .isNotEmpty)
-                                            item.lessonType!.trim(),
-                                          if (item.room != null &&
-                                              item.room!.trim().isNotEmpty)
-                                            item.room!.trim(),
-                                          if (displayTeacher(item.teacher) !=
-                                              null)
-                                            displayTeacher(item.teacher)!,
-                                        ];
+                                    ),
+                                  )
+                                : ListView.builder(
+                                    padding: const EdgeInsets.fromLTRB(
+                                        12, 6, 12, 16),
+                                    itemCount: visibleLessons.length,
+                                    itemBuilder: (context, index) {
+                                      final item = visibleLessons[index];
+                                      final zoomCfg = _getZoomConfig(item);
+                                      final noteKey = buildNoteKey(item);
+                                      final note = _lessonNotes[noteKey];
+                                      final homework = _lessonHomework[noteKey];
+                                      final materialsCount =
+                                          (_subjectMaterials[
+                                                      _materialSubjectKey(item)] ??
+                                                  const [])
+                                              .length;
 
-                                        final gapWidget = _buildGapWidget(
-                                          visibleLessons,
-                                          index,
-                                        );
+                                      final metaParts = <String>[
+                                        item.date,
+                                        '${item.lessonNumber} пара (${item.timeStart}–${item.timeEnd})',
+                                        if (item.lessonType != null &&
+                                            item.lessonType!.trim().isNotEmpty)
+                                          item.lessonType!.trim(),
+                                        if (item.room != null &&
+                                            item.room!.trim().isNotEmpty)
+                                          item.room!.trim(),
+                                        if (displayTeacher(item.teacher) != null)
+                                          displayTeacher(item.teacher)!,
+                                      ];
 
-                                        return Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.stretch,
-                                          children: [
-                                            if (gapWidget != null) gapWidget,
-                                            Card(
-                                              margin: const EdgeInsets.only(
-                                                bottom: 6,
-                                              ),
-                                              child: Padding(
-                                                padding:
-                                                    const EdgeInsets.fromLTRB(
-                                                  10,
-                                                  8,
-                                                  10,
-                                                  8,
+                                      final gapWidget =
+                                          _buildGapWidget(visibleLessons, index);
+
+                                      return Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: [
+                                          if (gapWidget != null) gapWidget,
+                                          Container(
+                                            margin: const EdgeInsets.only(
+                                                bottom: 10),
+                                            decoration: BoxDecoration(
+                                              color: _kCardBg,
+                                              borderRadius:
+                                                  BorderRadius.circular(18),
+                                              border: Border.all(
+                                                  color: _kBorderColor),
+                                            ),
+                                            padding: const EdgeInsets.fromLTRB(
+                                                14, 12, 14, 12),
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  item.subject,
+                                                  style: const TextStyle(
+                                                    fontSize: 17,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: Colors.white,
+                                                  ),
                                                 ),
-                                                child: Column(
-                                                  crossAxisAlignment:
-                                                      CrossAxisAlignment.start,
+                                                const SizedBox(height: 4),
+                                                Text(
+                                                  metaParts.join(' • '),
+                                                  style: const TextStyle(
+                                                    fontSize: 12.5,
+                                                    color: Color(0xFFB5BFCF),
+                                                  ),
+                                                ),
+                                                if (_buildMeetingLinkWidget(item)
+                                                    case final Widget
+                                                        linkWidget)
+                                                  linkWidget,
+                                                const SizedBox(height: 6),
+                                                Row(
                                                   children: [
-                                                    Text(
-                                                      item.subject,
-                                                      style: const TextStyle(
-                                                        fontSize: 15,
-                                                        fontWeight:
-                                                            FontWeight.w600,
-                                                      ),
+                                                    const Icon(
+                                                      Icons.bolt,
+                                                      size: 16,
+                                                      color: _kGoldLight,
                                                     ),
-                                                    const SizedBox(height: 3),
-                                                    Text(
-                                                      '${item.date} \u2022 ${metaParts.join(' \u2022 ')}',
-                                                      style: const TextStyle(
-                                                        fontSize: 12.5,
-                                                      ),
-                                                    ),
-                                                    if (_buildMeetingLinkWidget(
-                                                          item,
-                                                        )
-                                                        case final Widget
-                                                            linkWidget)
-                                                      linkWidget,
-                                                    const SizedBox(height: 2),
+                                                    const SizedBox(width: 4),
                                                     Text(
                                                       _liveStatusText(item),
                                                       style: const TextStyle(
-                                                        fontSize: 12,
+                                                        fontSize: 13,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                        color: Colors.white,
                                                       ),
-                                                    ),
-                                                    if (zoomCfg != null &&
-                                                        zoomCfg.mode ==
-                                                            'credentials') ...[
-                                                      const SizedBox(height: 6),
-                                                      Wrap(
-                                                        spacing: 6,
-                                                        runSpacing: 4,
-                                                        children: [
-                                                          if ((zoomCfg
-                                                                      .meetingCode ??
-                                                                  '')
-                                                              .isNotEmpty)
-                                                            ActionChip(
-                                                              visualDensity:
-                                                                  VisualDensity
-                                                                      .compact,
-                                                              avatar: const Icon(
-                                                                Icons.copy,
-                                                                size: 14,
-                                                              ),
-                                                              label: Text(
-                                                                'Код: ${zoomCfg.meetingCode}',
-                                                              ),
-                                                              onPressed: () =>
-                                                                  _copyText(
-                                                                'Код конференції',
-                                                                zoomCfg
-                                                                    .meetingCode!,
-                                                              ),
-                                                            ),
-                                                          if ((zoomCfg
-                                                                      .password ??
-                                                                  '')
-                                                              .isNotEmpty)
-                                                            ActionChip(
-                                                              visualDensity:
-                                                                  VisualDensity
-                                                                      .compact,
-                                                              avatar: const Icon(
-                                                                Icons.copy,
-                                                                size: 14,
-                                                              ),
-                                                              label: Text(
-                                                                'Пароль: ${zoomCfg.password}',
-                                                              ),
-                                                              onPressed: () =>
-                                                                  _copyText(
-                                                                'Пароль конференції',
-                                                                zoomCfg.password!,
-                                                              ),
-                                                            ),
-                                                        ],
-                                                      ),
-                                                    ],
-                                                    if (note != null &&
-                                                        note.isNotEmpty) ...[
-                                                      const SizedBox(height: 4),
-                                                      Container(
-                                                        width: double.infinity,
-                                                        padding:
-                                                            const EdgeInsets
-                                                                .symmetric(
-                                                          horizontal: 8,
-                                                          vertical: 6,
-                                                        ),
-                                                        decoration:
-                                                            BoxDecoration(
-                                                          color: Theme.of(
-                                                                  context)
-                                                              .colorScheme
-                                                              .surfaceContainerHighest,
-                                                          borderRadius:
-                                                              BorderRadius
-                                                                  .circular(6),
-                                                        ),
-                                                        child: Text(
-                                                          'Нотатка: $note',
-                                                          style:
-                                                              const TextStyle(
-                                                            fontSize: 12.5,
-                                                          ),
-                                                        ),
-                                                      ),
-                                                    ],
-                                                    const SizedBox(height: 8),
-                                                    Wrap(
-                                                      spacing: 6,
-                                                      runSpacing: 6,
-                                                      children: [
-                                                        if (zoomCfg != null)
-                                                          FilledButton.icon(
-                                                            onPressed: () =>
-                                                                _launchZoom(
-                                                              zoomCfg,
-                                                            ),
-                                                            icon: const Icon(
-                                                              Icons.videocam,
-                                                              size: 16,
-                                                            ),
-                                                            label: const Text(
-                                                              'Zoom',
-                                                            ),
-                                                            style:
-                                                                FilledButton
-                                                                    .styleFrom(
-                                                              visualDensity:
-                                                                  VisualDensity
-                                                                      .compact,
-                                                              padding:
-                                                                  const EdgeInsets
-                                                                      .symmetric(
-                                                                horizontal: 10,
-                                                                vertical: 0,
-                                                              ),
-                                                              textStyle:
-                                                                  const TextStyle(
-                                                                fontSize: 13,
-                                                              ),
-                                                            ),
-                                                          ),
-                                                        OutlinedButton.icon(
-                                                          onPressed: () =>
-                                                              _showZoomDialog(
-                                                            item,
-                                                          ),
-                                                          icon: Icon(
-                                                            zoomCfg == null
-                                                                ? Icons.add_link
-                                                                : Icons.edit,
-                                                            size: 16,
-                                                          ),
-                                                          label: Text(
-                                                            zoomCfg == null
-                                                                ? 'Додати Zoom'
-                                                                : 'Змінити Zoom',
-                                                          ),
-                                                          style: OutlinedButton
-                                                              .styleFrom(
-                                                            visualDensity:
-                                                                VisualDensity
-                                                                    .compact,
-                                                            padding:
-                                                                const EdgeInsets
-                                                                    .symmetric(
-                                                              horizontal: 10,
-                                                              vertical: 0,
-                                                            ),
-                                                            textStyle:
-                                                                const TextStyle(
-                                                              fontSize: 13,
-                                                            ),
-                                                          ),
-                                                        ),
-                                                        OutlinedButton.icon(
-                                                          onPressed: () =>
-                                                              _showNoteDialog(
-                                                            item,
-                                                          ),
-                                                          icon: const Icon(
-                                                            Icons
-                                                                .note_add_outlined,
-                                                            size: 16,
-                                                          ),
-                                                          label: Text(
-                                                            note == null ||
-                                                                    note.isEmpty
-                                                                ? 'Нотатка'
-                                                                : 'Змінити',
-                                                          ),
-                                                          style: OutlinedButton
-                                                              .styleFrom(
-                                                            visualDensity:
-                                                                VisualDensity
-                                                                    .compact,
-                                                            padding:
-                                                                const EdgeInsets
-                                                                    .symmetric(
-                                                              horizontal: 10,
-                                                              vertical: 0,
-                                                            ),
-                                                            textStyle:
-                                                                const TextStyle(
-                                                              fontSize: 13,
-                                                            ),
-                                                          ),
-                                                        ),
-                                                        if (zoomCfg == null)
-                                                          TextButton.icon(
-                                                            onPressed: () =>
-                                                                _openExternalUrl(
-                                                              kMoodleUrl,
-                                                            ),
-                                                            icon: const Icon(
-                                                              Icons.open_in_new,
-                                                              size: 16,
-                                                            ),
-                                                            label: const Text(
-                                                              'Moodle',
-                                                            ),
-                                                            style:
-                                                                TextButton
-                                                                    .styleFrom(
-                                                              visualDensity:
-                                                                  VisualDensity
-                                                                      .compact,
-                                                              padding:
-                                                                  const EdgeInsets
-                                                                      .symmetric(
-                                                                horizontal: 8,
-                                                                vertical: 0,
-                                                              ),
-                                                              textStyle:
-                                                                  const TextStyle(
-                                                                fontSize: 13,
-                                                              ),
-                                                            ),
-                                                          ),
-                                                      ],
                                                     ),
                                                   ],
                                                 ),
-                                              ),
+                                                const SizedBox(height: 8),
+                                                InkWell(
+                                                  onTap: () =>
+                                                      _showNoteAndHomeworkDialog(
+                                                          item),
+                                                  borderRadius:
+                                                      BorderRadius.circular(20),
+                                                  child: Container(
+                                                    width: double.infinity,
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 12,
+                                                      vertical: 7,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      gradient: LinearGradient(
+                                                        colors: [
+                                                          const Color(0xFF4F4222)
+                                                              .withValues(
+                                                                  alpha: 0.75),
+                                                          const Color(0xFF28241C),
+                                                        ],
+                                                      ),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              20),
+                                                      border: Border.all(
+                                                        color: _kGoldLight
+                                                            .withValues(
+                                                                alpha: 0.55),
+                                                      ),
+                                                    ),
+                                                    child: Row(
+                                                      children: [
+                                                        const Icon(
+                                                          Icons
+                                                              .edit_note_rounded,
+                                                          size: 17,
+                                                          color: _kGoldLight,
+                                                        ),
+                                                        const SizedBox(width: 6),
+                                                        Expanded(
+                                                          child: Text(
+                                                            homework != null &&
+                                                                    homework
+                                                                        .isNotEmpty
+                                                                ? 'Завдання: $homework'
+                                                                : 'Додати завдання / дедлайн...',
+                                                            maxLines: 1,
+                                                            overflow:
+                                                                TextOverflow
+                                                                    .ellipsis,
+                                                            style: TextStyle(
+                                                              fontSize: 12.5,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w600,
+                                                              color: homework !=
+                                                                          null &&
+                                                                      homework
+                                                                          .isNotEmpty
+                                                                  ? Colors.white
+                                                                  : Colors
+                                                                      .white70,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ),
+                                                if (zoomCfg != null &&
+                                                    zoomCfg.mode ==
+                                                        'credentials') ...[
+                                                  const SizedBox(height: 8),
+                                                  Wrap(
+                                                    spacing: 6,
+                                                    runSpacing: 4,
+                                                    children: [
+                                                      if ((zoomCfg.meetingCode ??
+                                                              '')
+                                                          .isNotEmpty)
+                                                        ActionChip(
+                                                          visualDensity:
+                                                              VisualDensity
+                                                                  .compact,
+                                                          avatar: const Icon(
+                                                              Icons.copy,
+                                                              size: 14),
+                                                          label: Text(
+                                                              'Код: ${zoomCfg.meetingCode}'),
+                                                          onPressed: () =>
+                                                              _copyText(
+                                                            'Код конференції',
+                                                            zoomCfg
+                                                                .meetingCode!,
+                                                          ),
+                                                        ),
+                                                      if ((zoomCfg.password ??
+                                                              '')
+                                                          .isNotEmpty)
+                                                        ActionChip(
+                                                          visualDensity:
+                                                              VisualDensity
+                                                                  .compact,
+                                                          avatar: const Icon(
+                                                              Icons.copy,
+                                                              size: 14),
+                                                          label: Text(
+                                                              'Пароль: ${zoomCfg.password}'),
+                                                          onPressed: () =>
+                                                              _copyText(
+                                                            'Пароль конференції',
+                                                            zoomCfg.password!,
+                                                          ),
+                                                        ),
+                                                    ],
+                                                  ),
+                                                ],
+                                                if (note != null &&
+                                                    note.isNotEmpty) ...[
+                                                  const SizedBox(height: 8),
+                                                  Container(
+                                                    width: double.infinity,
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 10,
+                                                      vertical: 7,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: _kChipBg,
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              10),
+                                                      border: Border.all(
+                                                          color: _kBorderColor),
+                                                    ),
+                                                    child: Text(
+                                                      'Нотатка: $note',
+                                                      style: const TextStyle(
+                                                        fontSize: 12.5,
+                                                        color: Colors.white70,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                                const SizedBox(height: 10),
+                                                Row(
+                                                  children: [
+                                                    _buildGoldGradientButton(
+                                                      icon: Icons.videocam,
+                                                      label: 'Zoom',
+                                                      horizontalPadding: 14,
+                                                      verticalPadding: 7,
+                                                      onTap: () {
+                                                        if (zoomCfg != null) {
+                                                          _launchZoom(zoomCfg);
+                                                        } else {
+                                                          _showZoomDialog(item);
+                                                        }
+                                                      },
+                                                    ),
+                                                    const SizedBox(width: 8),
+                                                    Expanded(
+                                                      child: _buildDarkPillButton(
+                                                        icon: Icons.edit,
+                                                        label: 'Змінити Zoom',
+                                                        onTap: () =>
+                                                            _showZoomDialog(
+                                                                item),
+                                                      ),
+                                                    ),
+                                                    const SizedBox(width: 8),
+                                                    _buildDarkPillButton(
+                                                      icon: Icons
+                                                          .note_add_outlined,
+                                                      label: 'Нотатка',
+                                                      onTap: () =>
+                                                          _showNoteAndHomeworkDialog(
+                                                              item),
+                                                    ),
+                                                  ],
+                                                ),
+                                                const SizedBox(height: 8),
+                                                Row(
+                                                  children: [
+                                                    Expanded(
+                                                      child: _buildDarkPillButton(
+                                                        icon: Icons
+                                                            .folder_outlined,
+                                                        label: materialsCount >
+                                                                0
+                                                            ? 'Матеріали ($materialsCount) 📚'
+                                                            : 'Матеріали 📚',
+                                                        goldIcon: false,
+                                                        onTap: () =>
+                                                            _showMaterialsSheet(
+                                                                item),
+                                                      ),
+                                                    ),
+                                                    const SizedBox(width: 8),
+                                                    Expanded(
+                                                      child: _buildDarkPillButton(
+                                                        icon:
+                                                            Icons.auto_awesome,
+                                                        label:
+                                                            'AI-Асистент ✨',
+                                                        onTap: () =>
+                                                            _showAiAssistantSheet(
+                                                                item),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ],
                                             ),
-                                          ],
-                                        );
-                                      },
-                                    ),
-                    ),
+                                          ),
+                                        ],
+                                      );
+                                    },
+                                  ),
                   ),
-                ],
-              ),
-      ),
+                ),
+              ],
+            ),
     );
   }
 }
 
-/// Модальний аркуш вибору групи з пошуком: TextField фільтрує список на
-/// льоту (filterGroups, без мережі), тап по групі повертає її через
-/// Navigator.pop. «Оновити список» перечитує /api/v1/groups без закриття
-/// аркуша. Mandatory-режим (онбординг) сам аркуш не закриває — це керує
-/// showModalBottomSheet у _showGroupPickerSheet (isDismissible/enableDrag).
 class _GroupPickerSheet extends StatefulWidget {
   final List<String> groups;
   final String? currentGroup;
@@ -2712,9 +3247,6 @@ class _GroupPickerSheet extends StatefulWidget {
 class _GroupPickerSheetState extends State<_GroupPickerSheet> {
   String _query = '';
   bool _refreshing = false;
-
-  /// Локальна копія списку: setState екрана не перебудовує аркуш (це окремий
-  /// маршрут), тому «Оновити список» підмінює список тут, локально.
   late List<String> _groups = widget.groups;
 
   @override
@@ -2722,8 +3254,6 @@ class _GroupPickerSheetState extends State<_GroupPickerSheet> {
     final visible = filterGroups(_groups, _query);
     return SafeArea(
       child: Padding(
-        // Клавіатура не перекриває поле пошуку: аркуш піднімається на її
-        // висоту (isScrollControlled: true у викликача).
         padding: EdgeInsets.only(
           bottom: MediaQuery.of(context).viewInsets.bottom,
         ),
@@ -2774,9 +3304,7 @@ class _GroupPickerSheetState extends State<_GroupPickerSheet> {
                             ? const SizedBox(
                                 width: 16,
                                 height: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
+                                child: CircularProgressIndicator(strokeWidth: 2),
                               )
                             : const Icon(Icons.refresh, size: 18),
                         label: const Text('Оновити список'),
@@ -2826,9 +3354,6 @@ class _GroupPickerSheetState extends State<_GroupPickerSheet> {
   }
 }
 
-/// Розклад дзвінків з підсвіткою: слот, що триває, виділяється кольором і
-/// міткою «зараз», найближчий — міткою «наступна». [nowKyiv] — київський
-/// момент (kyivNow(): поля hour/minute — це Київ навіть з іншим поясом).
 class _BellsSheet extends StatelessWidget {
   final List<BellSlot> bells;
   final DateTime nowKyiv;
