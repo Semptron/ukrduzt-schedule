@@ -8,15 +8,8 @@ import 'teacher_search_screen.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // Wire up crash reporting before runApp so startup errors are captured.
-  // When SENTRY_DSN is not compiled in this is a fast no-op; the SDK never
-  // touches the network in dev or tests.
   await initErrorReporting();
   bindFlutterErrorSink();
-  // Subscribe to ukrduzt:// deep links (app_links). Cold-start links set
-  // pendingGroup before the first frame so the schedule opens on the right
-  // group; warm taps update it while the app runs. Safe no-op on desktop and
-  // in tests where the platform channel has no handler.
   await DeepLinkService.instance.init();
   runApp(const UkrduztCorrespondenceApp());
 }
@@ -26,8 +19,12 @@ class UkrduztCorrespondenceApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    const goldAccent = Color(0xFFD4AF37);
+    const darkBg = Color(0xFF0E121D);
+    const darkCard = Color(0xFF171D2D);
+
     return MaterialApp(
-      title: 'УкрДУЗТ \u2022 Заочний розклад',
+      title: 'УкрДУЗТ • Заочний розклад',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
@@ -37,13 +34,36 @@ class UkrduztCorrespondenceApp extends StatelessWidget {
         useMaterial3: true,
       ),
       darkTheme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF64B5F6),
-          brightness: Brightness.dark,
+        brightness: Brightness.dark,
+        scaffoldBackgroundColor: darkBg,
+        colorScheme: const ColorScheme.dark(
+          primary: goldAccent,
+          onPrimary: Color(0xFF1A1400),
+          primaryContainer: Color(0xFF282318),
+          onPrimaryContainer: Color(0xFFF7E7B4),
+          secondary: Color(0xFF90CAF9),
+          surface: darkBg,
+          surfaceContainerHighest: darkCard,
+          onSurface: Color(0xFFF1F4F9),
+          onSurfaceVariant: Color(0xFFA6B0C3),
+          outline: Color(0xFF394256),
+        ),
+        appBarTheme: const AppBarTheme(
+          backgroundColor: darkBg,
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+        ),
+        cardTheme: CardThemeData(
+          color: darkCard,
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: const BorderSide(color: Color(0xFF2B3448), width: 1),
+          ),
         ),
         useMaterial3: true,
       ),
-      themeMode: ThemeMode.system,
+      themeMode: ThemeMode.dark,
       home: const _MainShell(apiBaseUrl: kApiBaseUrl),
     );
   }
@@ -63,15 +83,9 @@ class _MainShellState extends State<_MainShell> {
 
   @override
   Widget build(BuildContext context) {
-    // IndexedStack keeps each tab's state alive across switches, so a student
-    // picking a group on "Розклад" doesn't lose it when they peek at
-    // "Викладачі" and come back.
     final pages = [
       ScheduleScreen(
         apiBaseUrl: widget.apiBaseUrl,
-        // Порожній INITIAL_GROUP (дефолт) = онбординг: перший запуск
-        // показує вибір групи з пошуком замість чужого розкладу. Збережена
-        // група (SharedPreferences) перемагає і далі відкривається сама.
         initialGroup: kInitialGroup,
         deepLinkGroup: DeepLinkService.instance.pendingGroup,
       ),
@@ -85,22 +99,38 @@ class _MainShellState extends State<_MainShell> {
     return Scaffold(
       body: IndexedStack(index: _index, children: pages),
       bottomNavigationBar: NavigationBar(
+        backgroundColor: const Color(0xFF131826),
+        indicatorColor: const Color(0xFF2E2818),
         selectedIndex: _index,
         onDestinationSelected: (idx) => setState(() => _index = idx),
         destinations: const [
           NavigationDestination(
             icon: Icon(Icons.calendar_today_outlined),
-            selectedIcon: Icon(Icons.calendar_today),
+            selectedIcon: Icon(Icons.calendar_today, color: Color(0xFFD4AF37)),
             label: 'Розклад',
           ),
           NavigationDestination(
             icon: Icon(Icons.person_search_outlined),
-            selectedIcon: Icon(Icons.person_search),
+            selectedIcon: Icon(Icons.person_search, color: Color(0xFFD4AF37)),
             label: 'Викладачі',
           ),
           NavigationDestination(
-            icon: Icon(Icons.upload_file_outlined),
-            selectedIcon: Icon(Icons.upload_file),
+            icon: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Icon(Icons.upload_file_outlined),
+                Positioned(
+                  right: -6,
+                  top: -6,
+                  child: Icon(
+                    Icons.workspace_premium,
+                    size: 14,
+                    color: Color(0xFFD4AF37),
+                  ),
+                ),
+              ],
+            ),
+            selectedIcon: Icon(Icons.upload_file, color: Color(0xFFD4AF37)),
             label: 'Додати файл',
           ),
         ],
