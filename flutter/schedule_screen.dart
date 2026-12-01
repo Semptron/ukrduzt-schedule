@@ -1695,6 +1695,8 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     final hwController =
         TextEditingController(text: _lessonHomework[key] ?? '');
     final noteController = TextEditingController(text: _lessonNotes[key] ?? '');
+    final shortDate =
+        lesson.date.length >= 5 ? lesson.date.substring(0, 5) : lesson.date;
 
     final saved = await showDialog<bool>(
       context: context,
@@ -1709,7 +1711,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                 maxLines: 2,
                 decoration: InputDecoration(
                   labelText: 'Завдання / дедлайн',
-                  hintText: 'Напр.: Домашня робота №3 (до ${lesson.date.substring(0, 5)})',
+                  hintText: 'Напр.: Домашня робота №3 (до $shortDate)',
                   border: const OutlineInputBorder(),
                 ),
               ),
@@ -2030,6 +2032,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                           await _saveNote(lesson, activeOutput);
                           if (!ctx.mounted) return;
                           Navigator.pop(ctx);
+                          if (!mounted) return;
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
                               content: Text('Збережено в нотатку до пари'),
@@ -2248,7 +2251,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
             borderRadius: BorderRadius.circular(22),
             boxShadow: [
               BoxShadow(
-                color: _kGoldDark.withValues(alpha: 0.35),
+                color: _kGoldDark.withOpacity(0.35),
                 blurRadius: 8,
                 offset: const Offset(0, 2),
               ),
@@ -2416,12 +2419,12 @@ class _ScheduleScreenState extends State<ScheduleScreen>
         ),
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: _kGoldLight.withValues(alpha: 0.65),
+          color: _kGoldLight.withOpacity(0.65),
           width: 1.2,
         ),
         boxShadow: [
           BoxShadow(
-            color: _kGoldDark.withValues(alpha: 0.18),
+            color: _kGoldDark.withOpacity(0.18),
             blurRadius: 16,
             offset: const Offset(0, 4),
           ),
@@ -2444,8 +2447,8 @@ class _ScheduleScreenState extends State<ScheduleScreen>
               ),
               const Spacer(),
               if (zoomCfg != null || isLiveNow)
-                Row(
-                  children: const [
+                const Row(
+                  children: [
                     Icon(Icons.videocam, size: 15, color: Color(0xFFA6B0C3)),
                     SizedBox(width: 4),
                     Text(
@@ -2576,7 +2579,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
               color: const Color(0xFF282318),
               shape: BoxShape.circle,
               border: Border.all(
-                color: _kGoldLight.withValues(alpha: 0.45),
+                color: _kGoldLight.withOpacity(0.45),
               ),
             ),
             child: IconButton(
@@ -3016,8 +3019,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                                       gradient: LinearGradient(
                                                         colors: [
                                                           const Color(0xFF4F4222)
-                                                              .withValues(
-                                                                  alpha: 0.75),
+                                                              .withOpacity(0.75),
                                                           const Color(0xFF28241C),
                                                         ],
                                                       ),
@@ -3026,8 +3028,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                                               20),
                                                       border: Border.all(
                                                         color: _kGoldLight
-                                                            .withValues(
-                                                                alpha: 0.55),
+                                                            .withOpacity(0.55),
                                                       ),
                                                     ),
                                                     child: Row(
