@@ -7,7 +7,7 @@ publish_to: 'none'
 version: 1.0.0+1
 
 environment:
-  # Flutter 3.24.0 включає Dart 3.5.0, що повністю сумісно з app_links 8.x
+  # Flutter 3.24.0 включає Dart 3.5.0, що повністю сумісно з app_links 7.x
   sdk: '>=3.5.0 <4.0.0'
   flutter: '>=3.24.0'
 
@@ -25,8 +25,8 @@ dependencies:
   sentry_flutter: ^9.0.0
   package_info_plus: ^9.0.0
   
-  # ОНОВЛЕНО: версія 8.x містить виправлення для сумісності з Gradle 8.5
-  app_links: ^8.0.0
+  # ОНОВЛЕНО: версія 7.2.2 містить офіційну підтримку Gradle 8.5
+  app_links: ^7.2.2
 
 dev_dependencies:
   flutter_test:
