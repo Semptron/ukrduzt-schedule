@@ -568,7 +568,7 @@ jobs:
           gradle.write_text(text, encoding="utf-8")
           PY
 
-      - name: Install packages, analyze and test
+      - name: Install packages
         working-directory: ukrduzt_app
         run: |
           set -e
@@ -606,6 +606,11 @@ jobs:
                           print(f"patched {path}")
           print(f"patched {changed} gradle files")
           PY
+
+      - name: Analyze and test
+        working-directory: ukrduzt_app
+        run: |
+          set -e
           flutter analyze --no-fatal-infos --no-fatal-warnings || true
           flutter test
 
