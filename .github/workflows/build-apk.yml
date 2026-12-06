@@ -356,36 +356,89 @@ jobs:
               gptxt = re.sub(r"^(\s*android\.targetSdk\s*=\s*)\d+", rf"\g<1>{TARGET_SDK}", gptxt, flags=re.M)
               gradle_props.write_text(gptxt, encoding="utf-8")
 
-          root_gradle = android_dir / "build.gradle"
-          if root_gradle.exists():
-              rtext = root_gradle.read_text(encoding="utf-8")
-              fallback = f'''
+          # Force compileSdk/targetSdk on every Android subproject (plugins like
+          # file_picker ship with compileSdk 34 and fail AAR metadata checks
+          # against flutter_plugin_android_lifecycle which needs 36+).
+          force_sdk_groovy = f'''
           subprojects {{ sub ->
-              sub.plugins.withId("com.android.library") {{
+              sub.afterEvaluate {{
                   def androidExt = sub.extensions.findByName("android")
                   if (androidExt != null) {{
-                      if (!androidExt.hasProperty("compileSdkVersion") || androidExt.compileSdkVersion == null) {{
+                      if (androidExt.hasProperty("compileSdkVersion")) {{
                           androidExt.compileSdkVersion = {COMPILE_SDK}
                       }}
-                      if (!androidExt.ext.has("flutter")) {{
-                          androidExt.ext.set("flutter", [
-                              compileSdkVersion: {COMPILE_SDK},
-                              minSdkVersion: 21,
-                              targetSdkVersion: {TARGET_SDK},
-                              ndkVersion: ""
-                          ])
+                      if (androidExt.hasProperty("compileSdk")) {{
+                          androidExt.compileSdk = {COMPILE_SDK}
                       }}
+                      try {{
+                          if (androidExt.defaultConfig != null && androidExt.defaultConfig.hasProperty("targetSdk")) {{
+                              androidExt.defaultConfig.targetSdk = {TARGET_SDK}
+                          }}
+                          if (androidExt.defaultConfig != null && androidExt.defaultConfig.hasProperty("targetSdkVersion")) {{
+                              androidExt.defaultConfig.targetSdkVersion = {TARGET_SDK}
+                          }}
+                      }} catch (Throwable ignored) {{}}
                   }}
               }}
           }}
           '''.strip()
-              if 'sub.plugins.withId("com.android.library")' not in rtext:
+
+          root_gradle = android_dir / "build.gradle"
+          root_gradle_kts = android_dir / "build.gradle.kts"
+          if root_gradle.exists():
+              rtext = root_gradle.read_text(encoding="utf-8")
+              # Replace any previous weak subprojects block, or append a strong one.
+              if "subprojects" in rtext and "compileSdkVersion" in rtext:
+                  # Keep existing content but ensure our force block is present.
+                  if "sub.afterEvaluate" not in rtext:
+                      rtext += "\n" + force_sdk_groovy + "\n"
+              else:
                   marker = 'tasks.register("clean", Delete)'
                   if marker in rtext:
-                      rtext = rtext.replace(marker, fallback + "\n\n" + marker, 1)
+                      rtext = rtext.replace(marker, force_sdk_groovy + "\n\n" + marker, 1)
                   else:
-                      rtext += "\n" + fallback + "\n"
-                  root_gradle.write_text(rtext, encoding="utf-8")
+                      rtext += "\n" + force_sdk_groovy + "\n"
+              root_gradle.write_text(rtext, encoding="utf-8")
+          elif root_gradle_kts.exists():
+              # Kotlin DSL root: append a Groovy-compatible init via extra properties is hard;
+              # write a small gradle init snippet into settings instead is overkill.
+              # Flutter still generates build.gradle (Groovy) for most templates; if only
+              # .kts exists, inject via subprojects in the kts file.
+              ktext = root_gradle_kts.read_text(encoding="utf-8")
+              force_sdk_kts = f'''
+          subprojects {{
+              afterEvaluate {{
+                  val androidExt = extensions.findByName("android")
+                  if (androidExt != null) {{
+                      try {{
+                          val setCompile = androidExt.javaClass.methods.find {{ it.name == "setCompileSdkVersion" || it.name == "setCompileSdk" }}
+                          setCompile?.invoke(androidExt, {COMPILE_SDK})
+                      }} catch (_: Throwable) {{}}
+                  }}
+              }}
+          }}
+          '''.strip()
+              if "setCompileSdk" not in ktext and "compileSdkVersion =" not in ktext:
+                  ktext += "\n" + force_sdk_kts + "\n"
+                  root_gradle_kts.write_text(ktext, encoding="utf-8")
+
+          # Also set the Flutter-side defaults that some plugins read via
+          # project.ext.flutter.compileSdkVersion.
+          local_props = android_dir / "local.properties"
+          # gradle.properties is the reliable cross-plugin knob.
+          gradle_props = android_dir / "gradle.properties"
+          gptxt = gradle_props.read_text(encoding="utf-8") if gradle_props.exists() else ""
+          for key, val in (
+              ("android.compileSdk", COMPILE_SDK),
+              ("android.targetSdk", TARGET_SDK),
+              ("flutter.compileSdkVersion", COMPILE_SDK),
+              ("flutter.targetSdkVersion", TARGET_SDK),
+          ):
+              if re.search(rf"^{re.escape(key)}\s*=", gptxt, flags=re.M):
+                  gptxt = re.sub(rf"^{re.escape(key)}\s*=.*$", f"{key}={val}", gptxt, flags=re.M)
+              else:
+                  gptxt += f"\n{key}={val}\n"
+          gradle_props.write_text(gptxt, encoding="utf-8")
 
           print(f"=== VERIFIED {app_gradle.name} ===")
           print(app_gradle.read_text(encoding="utf-8"))
