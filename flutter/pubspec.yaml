@@ -7,18 +7,17 @@ publish_to: 'none'
 version: 1.0.0+1
 
 environment:
-  # app_links 7.x and package_info_plus 9.x need a recent Flutter.
-  # CI pins flutter-version: '3.24.0' (see .github/workflows/build-apk.yml).
-  sdk: '>=3.6.0 <4.0.0'
+  # Flutter 3.24.0 включає Dart 3.5.0.
+  # app_links 7.x має помилкову вимогу до Dart >=3.10.0, тому використовуємо 6.3.x, 
+  # який є стабільним і повністю сумісним з Dart 3.5.0.
+  sdk: '>=3.5.0 <4.0.0'
   flutter: '>=3.24.0'
 
 dependencies:
   flutter:
     sdk: flutter
 
-  # Виправлено: знижено версію http до 1.2.2, щоб уникнути конфлікту collection з share_plus
   http: ^1.2.2
-  
   shared_preferences: ^2.5.0
   url_launcher: ^6.3.1
   share_plus: ^11.0.0
@@ -27,7 +26,9 @@ dependencies:
   timezone: ^0.10.0
   sentry_flutter: ^9.0.0
   package_info_plus: ^9.0.0
-  app_links: ^7.0.0
+  
+  # Знижено з ^7.0.0 до ^6.3.2 для сумісності з Dart 3.5.0
+  app_links: ^6.3.2
 
 dev_dependencies:
   flutter_test:
