@@ -13,11 +13,11 @@ from typing import Any
 
 from tzutil import to_ics_utc
 
-
 def escape_ics(value: str | None) -> str:
     """Escape a string for an iCalendar property value (RFC 5545 §3.3.11)."""
     if not value:
         return ""
+    # ВИПРАВЛЕНО: додано зворотні слеші для коректного екранування спеціальних символів
     return (
         value.replace("\\", "\\\\")
         .replace(";", "\\;")
@@ -26,17 +26,10 @@ def escape_ics(value: str | None) -> str:
         .replace("\r", "")
     )
 
-
 def build_vevent(
     it: dict[str, Any], *, clean_group: str, stamp: str
 ) -> list[str]:
-    """Build the VEVENT line block for one lesson dict.
-
-    Returns an empty list if the lesson's date or start/end times can't be
-    parsed (the route then simply skips it, matching the old ``continue``
-    behaviour). Times are Kyiv wallclock in the DB; [to_ics_utc] localizes
-    them to Europe/Kyiv before converting to UTC, so DST is correct.
-    """
+    """Build the VEVENT line block for one lesson dict."""
     d_raw = (it.get("date") or "").strip()
     ts = (it.get("time_start") or "").strip()
     te = (it.get("time_end") or "").strip()
@@ -76,6 +69,5 @@ def build_vevent(
         f"DESCRIPTION:{escape_ics(' / '.join(desc_parts))}",
         "END:VEVENT",
     ]
-
 
 __all__ = ["escape_ics", "build_vevent"]
