@@ -41,9 +41,9 @@ jobs:
             ~/.gradle/wrapper
             ukrduzt_app/.dart_tool
             ukrduzt_app/build
-          key: ${{ runner.os }}-gradle-pub-v17-${{ hashFiles('.github/workflows/build-apk.yml', 'flutter/**', '**/pubspec.yaml') }}
+          key: ${{ runner.os }}-gradle-pub-v18-${{ hashFiles('.github/workflows/build-apk.yml', 'flutter/**', '**/pubspec.yaml') }}
           restore-keys: |
-            ${{ runner.os }}-gradle-pub-v17-
+            ${{ runner.os }}-gradle-pub-v18-
 
       - name: Create Flutter project and copy app files
         run: |
@@ -224,14 +224,15 @@ jobs:
               manifest.write_text(text, encoding="utf-8")
           PY
 
-      - name: Configure Android SDK 36, namespace, and WorkManager in app/build.gradle
+      - name: Configure Android SDK 34, namespace, and WorkManager in app/build.gradle
         run: |
           python3 - <<'PY'
           import re
           from pathlib import Path
 
-          COMPILE_SDK = "36"
-          TARGET_SDK = "36"
+          # ВИКОРИСТОВУЄМО SDK 34, ЩОБ УНИКНУТИ БАГУ jlink З JAVA 21 ТА SDK 36
+          COMPILE_SDK = "34"
+          TARGET_SDK = "34"
 
           android_dir = Path("ukrduzt_app/android")
           app_gradle = android_dir / "app/build.gradle"
@@ -569,7 +570,7 @@ jobs:
           echo "Updated gradle-wrapper.properties:"
           cat android/gradle/wrapper/gradle-wrapper.properties
 
-      - name: Force compileSdk 36 and fix flutter references in plugin Android Gradle files
+      - name: Force compileSdk 34 and fix flutter references in plugin Android Gradle files
         run: |
           set -e
           python3 <<'PY'
@@ -591,16 +592,15 @@ jobs:
                       orig = text
                       
                       # Fix "Could not get unknown property 'flutter'" in plugins
-                      text = re.sub(r"flutter\.compileSdkVersion", "36", text)
-                      text = re.sub(r"flutter\.ndkVersion", '"25.1.8937393"', text)
-                      text = re.sub(r"flutter\.minSdkVersion", "21", text)
-                      text = re.sub(r"flutter\.targetSdkVersion", "36", text)
+                      text = re.sub(r"flutter\.compileSdkVersion", "34", text)
+                      text = re.sub(r"flutter\.targetSdkVersion", "34", text)
+                      text = re.sub(r"ndkVersion\s*=\s*flutter\.ndkVersion", 'ndkVersion = "25.1.8937393"', text)
                       text = re.sub(r"flutter\.versionCode", "1", text)
                       text = re.sub(r"flutter\.versionName", '"1.0"', text)
                       
-                      text = re.sub(r"compileSdkVersion\s*\(?\s*\d+\s*\)?", "compileSdkVersion 36", text)
-                      text = re.sub(r"\bcompileSdk\s*=\s*\d+", "compileSdk = 36", text)
-                      text = re.sub(r"\bcompileSdk\s+\d+", "compileSdk 36", text)
+                      text = re.sub(r"compileSdkVersion\s*\d+", "compileSdkVersion 34", text)
+                      text = re.sub(r"\bcompileSdk\s*=\s*\d+", "compileSdk = 34", text)
+                      text = re.sub(r"\bcompileSdk\s+\d+", "compileSdk 34", text)
                       
                       if text != orig:
                           path.write_text(text, encoding="utf-8")
