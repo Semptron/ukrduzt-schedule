@@ -7,9 +7,7 @@ publish_to: 'none'
 version: 1.0.0+1
 
 environment:
-  # Flutter 3.24.0 включає Dart 3.5.0.
-  # app_links 7.x має помилкову вимогу до Dart >=3.10.0, тому використовуємо 6.3.x, 
-  # який є стабільним і повністю сумісним з Dart 3.5.0.
+  # Flutter 3.24.0 включає Dart 3.5.0, що повністю сумісно з app_links 8.x
   sdk: '>=3.5.0 <4.0.0'
   flutter: '>=3.24.0'
 
@@ -27,8 +25,8 @@ dependencies:
   sentry_flutter: ^9.0.0
   package_info_plus: ^9.0.0
   
-  # Знижено з ^7.0.0 до ^6.3.2 для сумісності з Dart 3.5.0
-  app_links: ^6.3.2
+  # ОНОВЛЕНО: версія 8.x містить виправлення для сумісності з Gradle 8.5
+  app_links: ^8.0.0
 
 dev_dependencies:
   flutter_test:
