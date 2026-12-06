@@ -41,9 +41,9 @@ jobs:
             ~/.gradle/wrapper
             ukrduzt_app/.dart_tool
             ukrduzt_app/build
-          key: ${{ runner.os }}-gradle-pub-v16-${{ hashFiles('.github/workflows/build-apk.yml', 'flutter/**', '**/pubspec.yaml') }}
+          key: ${{ runner.os }}-gradle-pub-v17-${{ hashFiles('.github/workflows/build-apk.yml', 'flutter/**', '**/pubspec.yaml') }}
           restore-keys: |
-            ${{ runner.os }}-gradle-pub-v16-
+            ${{ runner.os }}-gradle-pub-v17-
 
       - name: Create Flutter project and copy app files
         run: |
@@ -561,16 +561,15 @@ jobs:
           set -e
           flutter pub get
 
-      - name: Upgrade Gradle to 8.5 (Java 21 compatibility)
+      - name: Upgrade Gradle to 8.3 (Compatible with Flutter 3.24 and AGP 8.3)
         working-directory: ukrduzt_app
         run: |
-          echo "Upgrading Gradle wrapper to 8.5 for Java 21 compatibility..."
-          # Надійна заміна всього рядка distributionUrl, щоб уникнути проблем з різними форматами версій (напр. 7.6.3)
-          sed -i 's|distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-8.5-bin.zip|' android/gradle/wrapper/gradle-wrapper.properties
+          echo "Upgrading Gradle wrapper to 8.3..."
+          sed -i 's|distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-8.3-bin.zip|' android/gradle/wrapper/gradle-wrapper.properties
           echo "Updated gradle-wrapper.properties:"
           cat android/gradle/wrapper/gradle-wrapper.properties
 
-      - name: Force compileSdk 36 in plugin Android Gradle files
+      - name: Force compileSdk 36 and fix flutter references in plugin Android Gradle files
         run: |
           set -e
           python3 <<'PY'
@@ -590,9 +589,19 @@ jobs:
                   for path in root.glob(pattern):
                       text = path.read_text(encoding="utf-8", errors="ignore")
                       orig = text
+                      
+                      # Fix "Could not get unknown property 'flutter'" in plugins
+                      text = re.sub(r"flutter\.compileSdkVersion", "36", text)
+                      text = re.sub(r"flutter\.ndkVersion", '"25.1.8937393"', text)
+                      text = re.sub(r"flutter\.minSdkVersion", "21", text)
+                      text = re.sub(r"flutter\.targetSdkVersion", "36", text)
+                      text = re.sub(r"flutter\.versionCode", "1", text)
+                      text = re.sub(r"flutter\.versionName", '"1.0"', text)
+                      
                       text = re.sub(r"compileSdkVersion\s*\(?\s*\d+\s*\)?", "compileSdkVersion 36", text)
                       text = re.sub(r"\bcompileSdk\s*=\s*\d+", "compileSdk = 36", text)
                       text = re.sub(r"\bcompileSdk\s+\d+", "compileSdk 36", text)
+                      
                       if text != orig:
                           path.write_text(text, encoding="utf-8")
                           changed += 1
