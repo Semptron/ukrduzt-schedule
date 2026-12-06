@@ -261,7 +261,7 @@ Backend розгорнуто на Render (free plan, регіон Frankfurt) з�
 
 `api_config.dart` централізує мережеву конфігурацію: `kApiBaseUrl` (overridable через `--dart-define=API_BASE_URL=...`), таймаути (`kMetadataTimeout=15s`, `kScheduleTimeout=30s`), enum `ScheduleSource { portal, manual, all }`. Кеш SharedPreferences (`ukrduzt_schedule_cache_<group>`) дозволяє офлайн‑перегляд.
 
-> **Нотатка про CI:** у репозиторії немає повного Flutter‑проєкту. CI‑воркфлоу `build-apk.yml` створює його на льоту через `flutter create --org ua.edu.kart.schedule`, копіює Dart‑файли з `flutter/`, зливає залежності з `flutter/pubspec.yaml`, реєструє дип‑лінк `ukrduzt://` та віджет у `AndroidManifest.xml`, виставляє `compileSdk/targetSdk = 35` і збирає split‑per‑ABI release APK.
+> **Нотатка про CI:** у репозиторії немає повного Flutter‑проєкту. CI‑воркфлоу `build-apk.yml` створює його на льоту через `flutter create --org ua.edu.kart.schedule`, копіює Dart‑файли з `flutter/`, зливає залежності з `flutter/pubspec.yaml`, реєструє дип‑лінк `ukrduzt://` та віджет у `AndroidManifest.xml`, виставляє `compileSdk/targetSdk = 36`, вмикає core library desugaring і збирає split‑per‑ABI release APK.
 
 ---
 
