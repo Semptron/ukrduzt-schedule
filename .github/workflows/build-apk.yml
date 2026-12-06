@@ -358,30 +358,29 @@ jobs:
 
           # Force compileSdk on every Android library/app subproject. Plugins
           # like file_picker still declare compileSdk 34; flutter_plugin_android_lifecycle
-          # needs 36+. Use plugins.withId (safe if already evaluated) instead of
-          # afterEvaluate, which crashes on Flutter's build.gradle.kts template.
+          # needs 36+. Handle both not-yet-evaluated and already-evaluated projects.
           force_sdk_groovy = f"""
           subprojects {{ sub ->
-              sub.plugins.withId("com.android.library") {{
+              def forceCompileSdk = {{
                   def androidExt = sub.extensions.findByName("android")
                   if (androidExt != null) {{
                       try {{ androidExt.compileSdkVersion = {COMPILE_SDK} }} catch (Throwable ignored) {{}}
                       try {{ androidExt.compileSdk = {COMPILE_SDK} }} catch (Throwable ignored) {{}}
                   }}
               }}
-              sub.plugins.withId("com.android.application") {{
-                  def androidExt = sub.extensions.findByName("android")
-                  if (androidExt != null) {{
-                      try {{ androidExt.compileSdkVersion = {COMPILE_SDK} }} catch (Throwable ignored) {{}}
-                      try {{ androidExt.compileSdk = {COMPILE_SDK} }} catch (Throwable ignored) {{}}
-                  }}
+              sub.plugins.withId("com.android.library") {{ forceCompileSdk() }}
+              sub.plugins.withId("com.android.application") {{ forceCompileSdk() }}
+              if (sub.state.executed) {{
+                  forceCompileSdk()
+              }} else {{
+                  sub.afterEvaluate {{ forceCompileSdk() }}
               }}
           }}
           """.strip()
 
           force_sdk_kts = f"""
           subprojects {{
-              plugins.withId("com.android.library") {{
+              fun forceCompileSdk() {{
                   val androidExt = extensions.findByName("android")
                   if (androidExt != null) {{
                       try {{
@@ -389,19 +388,19 @@ jobs:
                               it.name == "setCompileSdkVersion" || it.name == "setCompileSdk"
                           }}
                           m?.invoke(androidExt, {COMPILE_SDK})
+                      }} catch (_: Throwable) {{}}
+                      try {{
+                          val field = androidExt.javaClass.methods.firstOrNull {{ it.name == "setCompileSdk" && it.parameterCount == 1 }}
+                          field?.invoke(androidExt, {COMPILE_SDK})
                       }} catch (_: Throwable) {{}}
                   }}
               }}
-              plugins.withId("com.android.application") {{
-                  val androidExt = extensions.findByName("android")
-                  if (androidExt != null) {{
-                      try {{
-                          val m = androidExt.javaClass.methods.firstOrNull {{
-                              it.name == "setCompileSdkVersion" || it.name == "setCompileSdk"
-                          }}
-                          m?.invoke(androidExt, {COMPILE_SDK})
-                      }} catch (_: Throwable) {{}}
-                  }}
+              plugins.withId("com.android.library") {{ forceCompileSdk() }}
+              plugins.withId("com.android.application") {{ forceCompileSdk() }}
+              if (state.executed) {{
+                  forceCompileSdk()
+              }} else {{
+                  afterEvaluate {{ forceCompileSdk() }}
               }}
           }}
           """.strip()
@@ -410,19 +409,25 @@ jobs:
           root_gradle_kts = android_dir / "build.gradle.kts"
           if root_gradle.exists():
               rtext = root_gradle.read_text(encoding="utf-8")
-              if "ukrduzt force compileSdk" not in rtext:
-                  rtext += "\n// ukrduzt force compileSdk\n" + force_sdk_groovy + "\n"
-                  root_gradle.write_text(rtext, encoding="utf-8")
+              # Remove any previous injection
+              if "ukrduzt force compileSdk" in rtext:
+                  rtext = rtext.split("// ukrduzt force compileSdk")[0].rstrip() + "\n"
+              rtext += "\n// ukrduzt force compileSdk\n" + force_sdk_groovy + "\n"
+              root_gradle.write_text(rtext, encoding="utf-8")
           if root_gradle_kts.exists():
               ktext = root_gradle_kts.read_text(encoding="utf-8")
-              # Remove a previously injected afterEvaluate block if present.
+              # Remove previous afterEvaluate / force blocks we injected
+              ktext = re.sub(
+                  r"\n// ukrduzt force compileSdk\n[\s\S]*$",
+                  "\n",
+                  ktext,
+              )
               ktext = re.sub(
                   r"\nsubprojects\s*\{\s*afterEvaluate\s*\{[\s\S]*?\}\s*\}\s*",
                   "\n",
                   ktext,
               )
-              if "ukrduzt force compileSdk" not in ktext:
-                  ktext += "\n// ukrduzt force compileSdk\n" + force_sdk_kts + "\n"
+              ktext = ktext.rstrip() + "\n\n// ukrduzt force compileSdk\n" + force_sdk_kts + "\n"
               root_gradle_kts.write_text(ktext, encoding="utf-8")
 
           # gradle.properties knobs some plugins / Flutter tooling read.
@@ -568,6 +573,39 @@ jobs:
         run: |
           set -e
           flutter pub get
+
+      - name: Force compileSdk 36 in plugin Android Gradle files
+        run: |
+          set -e
+          # Plugins (file_picker etc.) ship with compileSdk 34; bump every
+          # android/build.gradle(.kts) under the pub-cache and the local
+          # project tree so AAR metadata checks pass.
+          python3 <<'PY'
+          import re
+          from pathlib import Path
+
+          roots = [
+              Path.home() / ".pub-cache",
+              Path("ukrduzt_app"),
+          ]
+          patterns = ("**/android/build.gradle", "**/android/build.gradle.kts")
+          changed = 0
+          for root in roots:
+              if not root.exists():
+                  continue
+              for pattern in patterns:
+                  for path in root.glob(pattern):
+                      text = path.read_text(encoding="utf-8", errors="ignore")
+                      orig = text
+                      text = re.sub(r"compileSdkVersion\s*\(?\s*\d+\s*\)?", "compileSdkVersion 36", text)
+                      text = re.sub(r"\bcompileSdk\s*=\s*\d+", "compileSdk = 36", text)
+                      text = re.sub(r"\bcompileSdk\s+\d+", "compileSdk 36", text)
+                      if text != orig:
+                          path.write_text(text, encoding="utf-8")
+                          changed += 1
+                          print(f"patched {path}")
+          print(f"patched {changed} gradle files")
+          PY
           flutter analyze --no-fatal-infos --no-fatal-warnings || true
           flutter test
 
