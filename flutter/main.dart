@@ -54,12 +54,13 @@ class UkrduztCorrespondenceApp extends StatelessWidget {
           surfaceTintColor: Colors.transparent,
           elevation: 0,
         ),
-        cardTheme: CardThemeData(
+        // ВИПРАВЛЕНО: CardThemeData замінено на CardTheme для сумісності з Flutter 3.24
+        cardTheme: const CardTheme(
           color: darkCard,
           elevation: 0,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: const BorderSide(color: Color(0xFF2B3448), width: 1),
+            borderRadius: BorderRadius.all(Radius.circular(16)),
+            side: BorderSide(color: Color(0xFF2B3448), width: 1),
           ),
         ),
         useMaterial3: true,
@@ -87,7 +88,6 @@ class _MainShellState extends State<_MainShell> {
     final pages = [
       HomeScreen(
         apiBaseUrl: widget.apiBaseUrl,
-        // Перемкнути шелл на вкладку «Розклад» (індекс 1 після Головної).
         onOpenSchedule: () => setState(() => _index = 1),
       ),
       ScheduleScreen(
