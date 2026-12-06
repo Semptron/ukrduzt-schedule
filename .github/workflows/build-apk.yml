@@ -41,9 +41,9 @@ jobs:
             ~/.gradle/wrapper
             ukrduzt_app/.dart_tool
             ukrduzt_app/build
-          key: ${{ runner.os }}-gradle-pub-v18-${{ hashFiles('.github/workflows/build-apk.yml', 'flutter/**', '**/pubspec.yaml') }}
+          key: ${{ runner.os }}-gradle-pub-v19-${{ hashFiles('.github/workflows/build-apk.yml', 'flutter/**', '**/pubspec.yaml') }}
           restore-keys: |
-            ${{ runner.os }}-gradle-pub-v18-
+            ${{ runner.os }}-gradle-pub-v19-
 
       - name: Create Flutter project and copy app files
         run: |
@@ -230,7 +230,6 @@ jobs:
           import re
           from pathlib import Path
 
-          # ВИКОРИСТОВУЄМО SDK 34, ЩОБ УНИКНУТИ БАГУ jlink З JAVA 21 ТА SDK 36
           COMPILE_SDK = "34"
           TARGET_SDK = "34"
 
@@ -592,9 +591,11 @@ jobs:
                       orig = text
                       
                       # Fix "Could not get unknown property 'flutter'" in plugins
+                      # by replacing flutter.* properties with safe hardcoded values.
                       text = re.sub(r"flutter\.compileSdkVersion", "34", text)
                       text = re.sub(r"flutter\.targetSdkVersion", "34", text)
-                      text = re.sub(r"ndkVersion\s*=\s*flutter\.ndkVersion", 'ndkVersion = "25.1.8937393"', text)
+                      text = re.sub(r"flutter\.ndkVersion", '"25.1.8937393"', text)
+                      text = re.sub(r"flutter\.minSdkVersion", "21", text)
                       text = re.sub(r"flutter\.versionCode", "1", text)
                       text = re.sub(r"flutter\.versionName", '"1.0"', text)
                       
