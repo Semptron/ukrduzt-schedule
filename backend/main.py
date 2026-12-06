@@ -24,7 +24,9 @@ import logging
 import os
 import threading
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
+
+from ics import build_vevent
 from typing import Any
 
 from fastapi import (
@@ -56,7 +58,7 @@ from database import (
     query_lessons,
 )
 from parser import BELLS, parse_schedule_pdf_detailed
-from quality import sanitize_lessons
+from quality import pdf_date_status, sanitize_lessons, stale_lesson_warning
 import backup
 from json_logging import (
     configure_json_logging,
@@ -431,7 +433,8 @@ def get_schedule(
         "для тих самих дат і груп).",
         pattern="^(portal|manual|all)$",
     ),
-    response: Response = None,
+    *,
+    response: Response,
 ):
     clean_group = _normalize_query_text(group)
     clean_teacher = _normalize_query_text(teacher)
@@ -465,9 +468,119 @@ def get_schedule(
         raise HTTPException(status_code=404, detail="Розклад не знайдено")
 
     # A specific schedule is stable for the day — let CDN/proxies cache it.
-    if response is not None:
-        response.headers["Cache-Control"] = "public, max-age=300"
+    response.headers["Cache-Control"] = "public, max-age=300"
     return {"items": items}
+
+
+@app.post("/api/v1/parse-pdf")
+@limiter.limit("30/minute")
+async def parse_pdf_for_self(
+    request: Request,
+    file: UploadFile = File(
+        ..., description="PDF-файл розкладу (напр. збережений із чату Telegram)"
+    ),
+    group: str | None = Query(
+        None,
+        description="Необов'язкова точна назва групи для фільтрації: "
+        "повертаються лише пари цієї групи, щоб студент не кешував увесь факультет",
+    ),
+):
+    """Розібрати PDF-розклад *без збереження* — для студента, який отримав файл
+    у чаті Telegram від куратора й хоче завантажити його лише на свій телефон.
+
+    На відміну від ``/admin/upload`` цей ендпоінт:
+      * публічний (без ``X-Sync-Token``) — він нічого не змінює на сервері,
+        розібрані пари повертаються прямо у відповідь;
+      * нічого не пише в базу й не запускає backup;
+      * повертає пари в тій самій структурі, що й ``GET /api/v1/schedule``
+        (``{"items": [...]}``), тож застосунок кладе їх у той самий
+        SharedPreferences-кеш, з якого вже читає екран розкладу.
+
+    Необов'язковий ``group`` фільтрує результат до однієї групи.
+    """
+    # --- валідація розширення та розміру (дзеркало /admin/upload) -----------
+    original_name = (file.filename or "schedule.pdf").strip()
+    lower = original_name.lower()
+    if not any(lower.endswith(ext) for ext in ALLOWED_UPLOAD_EXTS):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Підтримуються лише PDF-файли (.pdf)",
+        )
+
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Файл порожній",
+        )
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Файл занадто великий (макс. {MAX_UPLOAD_BYTES // (1024*1024)} МБ)",
+        )
+    # Відкинути все, що не пахне PDF, навіть із розширенням .pdf —
+    # перейменований .exe чи .png впаде в pdfplumber з незрозумілою помилкою.
+    if not raw[:8].startswith(b"%PDF-"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Файл не є коректним PDF (відсутній заголовок %PDF-)",
+        )
+
+    # --- розбір у пам'яті, без запису на диск і в базу ---------------------
+    try:
+        bundle = parse_schedule_pdf_detailed(io.BytesIO(raw), filename=original_name)
+    except Exception as exc:
+        logger.warning("parse-pdf parse failed for %s: %s", original_name, exc)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Не вдалося розібрати PDF: {exc}",
+        ) from exc
+
+    all_lessons = sanitize_lessons(bundle.get("lessons") or [])
+    warnings = bundle.get("warnings") or []
+    if not all_lessons:
+        # Surface the parser's structural diagnostic (scan vs non-standard
+        # layout) when available, so the curator sees why nothing was found.
+        diagnostic = next(
+            (w.get("reason") for w in warnings if not w.get("date")), None
+        )
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=diagnostic
+            or "У файлі не знайдено жодної пари. Перевірте, що це розклад, а не графік навчального процесу.",
+        )
+
+    # Групи з повного (не відфільтрованого) розбору — щоб студент бачив, які
+    # групи є у файлі, навіть якщо його фільтр нічого не дав.
+    groups_found = sorted({it.get("group") for it in all_lessons if it.get("group")})
+
+    clean_group = _normalize_query_text(group)
+    items = (
+        [
+            it
+            for it in all_lessons
+            if _normalize_query_text(it.get("group")) == clean_group
+        ]
+        if clean_group
+        else all_lessons
+    )
+
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content={
+            "items": items,
+            "warnings_count": len(warnings),
+            "warnings": [w.get("reason") for w in warnings],
+            "groups": groups_found,
+            "original_name": original_name,
+            # None when the schedule is current/future; a Ukrainian warning
+            # string when the newest date is >30 days old (likely an old PDF).
+            "staleness_warning": stale_lesson_warning(all_lessons),
+            # "active" (covers current/future dates) or "archive" (all past) —
+            # drives the badge on the «Додати файл» PDF cards.
+            "date_status": pdf_date_status(all_lessons),
+        },
+    )
 
 
 @app.get("/api/v1/widget/{group}")
@@ -475,7 +588,8 @@ def get_schedule(
 def get_widget(
     request: Request,
     group: str,
-    response: Response = None,
+    *,
+    response: Response,
 ):
     """Tiny "next lesson" payload for the Android home-screen widget.
 
@@ -491,37 +605,13 @@ def get_widget(
 
     items = query_lessons(group=clean_group)
     payload = build_widget_payload(items)
-    if response is not None:
-        response.headers["Cache-Control"] = "public, max-age=60"
+    response.headers["Cache-Control"] = "public, max-age=60"
     return payload
 
 
-def _escape_ics(value: str) -> str:
-    """Escape a string for an iCalendar property value (RFC 5545 §3.3.11)."""
-    if not value:
-        return ""
-    return (
-        value.replace("\\", "\\\\")
-        .replace(";", "\\;")
-        .replace(",", "\\,")
-        .replace("\n", "\\n")
-        .replace("\r", "")
-    )
-
-
-def _to_ics_timestamp(dt_naive_kyiv: datetime) -> str:
-    """Format a naive Kyiv-local datetime as an UTC iCalendar timestamp (Z).
-
-    Lesson times from the DB are Kyiv wallclock stored as naive strings
-    (e.g. '12:00'). UA is UTC+2 with no DST, so subtracting 2 h gives the real
-    UTC instant. We emit '...Z' (UTC) rather than a VTIMEZONE block — simpler,
-    universally supported, and correct for Ukraine.
-    """
-    utc = dt_naive_kyiv - _KYIV_OFFSET
-    return utc.strftime("%Y%m%dT%H%M%SZ")
-
-
-_KYIV_OFFSET = timedelta(hours=2)
+# iCalendar VEVENT assembly + escaping live in ics.py (build_vevent). Times
+# are Kyiv wallclock; ics.py uses tzutil.to_ics_utc to localize to Europe/Kyiv
+# before converting to UTC, so DST (UTC+2 winter / UTC+3 summer) is correct.
 
 
 @app.get("/api/v1/schedule.ics")
@@ -585,43 +675,7 @@ def get_schedule_ics(
         "METHOD:PUBLISH",
     ]
     for it in items:
-        d_raw = (it.get("date") or "").strip()
-        ts = (it.get("time_start") or "").strip()
-        te = (it.get("time_end") or "").strip()
-        try:
-            d_obj = datetime.strptime(d_raw, "%d.%m.%Y")
-        except ValueError:
-            continue
-        try:
-            sh, sm = map(int, ts.split(":"))
-            eh, em = map(int, te.split(":"))
-        except (ValueError, AttributeError):
-            continue
-        start = d_obj.replace(hour=sh, minute=sm)
-        end = d_obj.replace(hour=eh, minute=em)
-        subject = it.get("subject") or "Пара"
-        ltype = (it.get("lesson_type") or "").strip()
-        room = (it.get("room") or "").strip()
-        teacher_name = (it.get("teacher") or "").strip()
-        group_name = (it.get("group_name") or clean_group or "").strip()
-        lnum = it.get("lesson_number")
-        type_suffix = f" ({ltype})" if ltype else ""
-        desc_parts = [p for p in [
-            f"Викладач: {teacher_name}" if teacher_name else "",
-            f"Аудиторія: {room}" if room else "",
-            f"Група: {group_name}" if group_name else "",
-        ] if p]
-        lines += [
-            "BEGIN:VEVENT",
-            f"UID:ukrduzt-{d_raw}-{lnum}-{group_name}@ukrduzt",
-            f"DTSTAMP:{stamp}",
-            f"DTSTART:{_to_ics_timestamp(start)}",
-            f"DTEND:{_to_ics_timestamp(end)}",
-            f"SUMMARY:{_escape_ics(subject)}{type_suffix}",
-            f"LOCATION:{_escape_ics(room)}",
-            f"DESCRIPTION:{_escape_ics(' / '.join(desc_parts))}",
-            "END:VEVENT",
-        ]
+        lines += build_vevent(it, clean_group=clean_group, stamp=stamp)
     lines.append("END:VCALENDAR")
 
     # Return a PlainTextResponse with the canonical iCalendar media type.
@@ -800,9 +854,15 @@ async def upload_manual_schedule(
     lessons = sanitize_lessons(bundle.get("lessons") or [])
     warnings = bundle.get("warnings") or []
     if not lessons:
+        # Surface the parser's structural diagnostic (scan vs non-standard
+        # layout) when available, so the curator sees why nothing was found.
+        diagnostic = next(
+            (w.get("reason") for w in warnings if not w.get("date")), None
+        )
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="У файлі не знайдено жодної пари. Перевірте, що це розклад, а не графік навчального процесу.",
+            detail=diagnostic
+            or "У файлі не знайдено жодної пари. Перевірте, що це розклад, а не графік навчального процесу.",
         )
 
     file_hash = sha256_bytes(raw)
@@ -834,6 +894,7 @@ async def upload_manual_schedule(
             "source_url": result["source_url"],
             "lessons_added": result["lessons"],
             "warnings_count": len(warnings),
+            "warnings": [w.get("reason") for w in warnings],
             "original_name": original_name,
             "note": note,
         },

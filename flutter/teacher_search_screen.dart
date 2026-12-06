@@ -1,9 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'api_config.dart'
     show
         kApiBaseUrl,
@@ -12,23 +10,9 @@ import 'api_config.dart'
         kScheduleTimeout,
         ScheduleSource,
         sourceQueryValue;
+import 'lesson_ui_helpers.dart'
+    show copyToClipboard, getZoomConfig, launchZoom, looksLikeTeacher, openExternalUrl;
 import 'schedule_screen.dart';
-
-
-bool _looksLikeTeacher(String name) {
-  final t = name.trim();
-  if (t.length < 4 || t.length > 60) return false;
-  // room codes like 1.125б / 2.220б
-  if (RegExp(r'^\d+\.[\wА-Яа-яІіЇїЄєҐґ]+$').hasMatch(t)) return false;
-  if (t.toLowerCase().contains('http') || t.toLowerCase().contains('zoom')) {
-    return false;
-  }
-  if (RegExp(r'^[A-Za-z0-9+/=_-]{16,}$').hasMatch(t)) return false;
-  // must contain a Cyrillic letter (Ukrainian names)
-  if (!RegExp(r'[А-Яа-яІіЇїЄєҐґ]').hasMatch(t)) return false;
-  // prefer "Surname X." pattern
-  return RegExp(r"^[А-ЯІЇЄҐ][а-яіїєґ'’`-]+\s+[А-ЯІЇЄҐ]").hasMatch(t);
-}
 
 class TeacherSearchScreen extends StatefulWidget {
   final String apiBaseUrl;
@@ -54,10 +38,9 @@ class _TeacherSearchScreenState extends State<TeacherSearchScreen>
   bool _searching = false;
   String? _error;
   int _searchSeq = 0;
-  /// Same source toggle as the schedule screen (Розділ 1 портал / Розділ 2
-  /// офлайн / усі). Kept in sync with the schedule screen via the shared prefs
-  /// key, so a teacher search in "офлайн" mode only sees curator-uploaded
-  /// teachers.
+  /// Same source toggle as the schedule screen (Сайт / Куратор / Усі). Kept in
+  /// sync with the schedule screen via the shared prefs key, so a teacher
+  /// search in "Куратор" mode only sees curator-uploaded teachers.
   ScheduleSource _source = ScheduleSource.all;
 
   @override
@@ -199,7 +182,7 @@ class _TeacherSearchScreenState extends State<TeacherSearchScreen>
 
     if (mounted) {
       setState(() {
-        _allTeachers = localTeachers.where(_looksLikeTeacher).toList()..sort();
+        _allTeachers = localTeachers.where(looksLikeTeacher).toList()..sort();
         _loadingTeachers = false;
       });
     }
@@ -222,7 +205,7 @@ class _TeacherSearchScreenState extends State<TeacherSearchScreen>
         if (_source != ScheduleSource.manual) {
           apiTeachers.addAll(localTeachers);
         }
-        final filtered = apiTeachers.where(_looksLikeTeacher).toList()..sort();
+        final filtered = apiTeachers.where(looksLikeTeacher).toList()..sort();
         setState(() => _allTeachers = filtered);
       }
     } catch (_) {}
@@ -293,62 +276,15 @@ class _TeacherSearchScreenState extends State<TeacherSearchScreen>
     }
   }
 
-  ZoomAccessConfig? _getZoomConfig(LessonModel lesson) {
-    final key = buildMeetingKey(subject: lesson.subject, teacher: lesson.teacher);
-    final localCfg = _zoomConfigs[key];
-    if (localCfg != null && localCfg.hasAnyData) {
-      return localCfg;
-    }
-    if ((lesson.serverMeetingUrl ?? '').trim().isNotEmpty) {
-      return ZoomAccessConfig(
-        mode: 'link',
-        url: lesson.serverMeetingUrl!.trim(),
-      );
-    }
-    if ((lesson.serverMeetingCode ?? '').trim().isNotEmpty ||
-        (lesson.serverMeetingPassword ?? '').trim().isNotEmpty) {
-      return ZoomAccessConfig(
-        mode: 'credentials',
-        meetingCode: lesson.serverMeetingCode?.trim(),
-        password: lesson.serverMeetingPassword?.trim(),
-      );
-    }
-    return null;
-  }
+  ZoomAccessConfig? _getZoomConfig(LessonModel lesson) =>
+      getZoomConfig(lesson, _zoomConfigs);
 
-  Future<void> _openUrl(String url) async {
-    final normalized =
-        url.startsWith('http://') || url.startsWith('https://') ? url : 'https://$url';
-    final uri = Uri.parse(normalized);
-    if (!await launchUrl(uri, mode: LaunchMode.externalApplication) && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Не вдалося відкрити: $normalized')),
-      );
-    }
-  }
+  Future<void> _openUrl(String url) => openExternalUrl(context, url);
 
-  Future<void> _launchZoom(ZoomAccessConfig cfg) async {
-    if (cfg.mode == 'link' && (cfg.url ?? '').trim().isNotEmpty) {
-      await _openUrl(cfg.url!.trim());
-      return;
-    }
-    final code = (cfg.meetingCode ?? '').replaceAll(RegExp(r'\s+'), '');
-    if (code.isNotEmpty) {
-      final pwd = (cfg.password ?? '').trim();
-      final suffix = pwd.isNotEmpty ? '?pwd=${Uri.encodeComponent(pwd)}' : '';
-      await _openUrl('https://zoom.us/j/$code$suffix');
-      return;
-    }
-    await _openUrl(kZoomAppUrl);
-  }
+  Future<void> _launchZoom(ZoomAccessConfig cfg) => launchZoom(context, cfg);
 
-  Future<void> _copy(String label, String val) async {
-    await Clipboard.setData(ClipboardData(text: val));
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('$label скопійовано: $val')),
-    );
-  }
+  Future<void> _copy(String label, String val) =>
+      copyToClipboard(context, label, val);
 
   @override
   Widget build(BuildContext context) {
@@ -370,27 +306,27 @@ class _TeacherSearchScreenState extends State<TeacherSearchScreen>
       ),
       body: Column(
         children: [
-          // Same source toggle as the schedule tab. In "Розділ 2" (офлайн)
-          // the teacher list and search are restricted to curator-uploaded
-          // files, so a teacher who only appears on the portal won't show.
+          // Same source toggle as the schedule tab. In "Куратор" the teacher
+          // list and search are restricted to curator-uploaded files, so a
+          // teacher who only appears on the portal won't show.
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
             child: SegmentedButton<ScheduleSource>(
               segments: const [
                 ButtonSegment(
                   value: ScheduleSource.portal,
-                  label: Text('Розділ 1'),
-                  icon: Icon(Icons.public, size: 18),
+                  label: Text('Сайт'),
+                  icon: Icon(Icons.language_outlined, size: 18),
                 ),
                 ButtonSegment(
                   value: ScheduleSource.manual,
-                  label: Text('Розділ 2'),
-                  icon: Icon(Icons.offline_share_outlined, size: 18),
+                  label: Text('Куратор'),
+                  icon: Icon(Icons.description_outlined, size: 18),
                 ),
                 ButtonSegment(
                   value: ScheduleSource.all,
                   label: Text('Усі'),
-                  icon: Icon(Icons.layers_outlined, size: 18),
+                  icon: Icon(Icons.done_all_outlined, size: 18),
                 ),
               ],
               selected: {_source},

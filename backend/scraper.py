@@ -40,9 +40,6 @@ from quality import sanitize_lessons
 logger = logging.getLogger("ukrduzt-scraper")
 
 PORTAL_URL = "https://kart.edu.ua/osvita/portal-rz"
-# Kept only for best-effort cleanup of stale temp files from older versions
-# that wrote to disk; we no longer write here.
-DOWNLOAD_DIR = Path("downloads")
 FILE_EXT_RE = re.compile(r"\.(pdf|xlsx|xls)$", re.IGNORECASE)
 # Educational-process charts, scans of orders, etc. — not lesson tables
 SKIP_NAME_RE = re.compile(
@@ -191,18 +188,6 @@ def run_sync(force: bool = False) -> dict:
     serially afterwards (SQLite is happiest without contention). ``force=True``
     re-parses even unchanged files.
     """
-    # Best-effort cleanup of any stale temp files from older versions that
-    # wrote to disk. We no longer write here, but the dir may exist.
-    if DOWNLOAD_DIR.exists():
-        try:
-            for p in DOWNLOAD_DIR.iterdir():
-                try:
-                    p.unlink()
-                except OSError:
-                    pass
-        except OSError:
-            pass
-
     updated_files = 0
     failed_files = 0
     total_lessons_saved = 0

@@ -15,28 +15,22 @@ calls this helper.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime
 from typing import Any
 
-
-# Ukraine has had no DST since 2014-15; the offset is fixed at UTC+2. We store
-# lesson times as Kyiv wallclock (naive strings), so comparing to "now" means
-# we need a Kyiv wallclock "now" too — server time may be UTC on Render.
-_KYIV_OFFSET = timedelta(hours=2)
+from tzutil import KYIV, kyiv_from_server_now
 
 
 def _kyiv_now(server_now: datetime | None = None) -> datetime:
-    """Return the current Kyiv wallclock from a naive UTC datetime.
+    """Return the current moment as an aware Europe/Kyiv datetime.
 
-    ``server_now`` defaults to datetime.utcnow(); adding the Kyiv offset gives
-    Kyiv wallclock. Used to decide which lesson is "next" regardless of the
-    server's TZ.
+    ``server_now`` is the test seam: tests pass a naive datetime meaning UTC,
+    the runtime passes ``None`` for the real Kyiv now. Naive input is treated
+    as UTC and converted via Europe/Kyiv so DST (UTC+2 winter / UTC+3 summer)
+    is applied correctly regardless of the server clock — a fixed +2h offset
+    would be wrong by one hour for ~7 months of the year.
     """
-    base = server_now if server_now is not None else datetime.utcnow()
-    if base.tzinfo is not None:
-        # Already timezone-aware: convert to UTC then add Kyiv offset.
-        base = base.astimezone(timezone.utc).replace(tzinfo=None)
-    return base + _KYIV_OFFSET
+    return kyiv_from_server_now(server_now)
 
 
 def _parse_lesson_date(raw: str) -> date | None:
@@ -86,7 +80,9 @@ def build_widget_payload(
         if start is None:
             continue
         try:
-            start_dt = datetime.combine(ldate, datetime.strptime(start, "%H:%M").time())
+            start_dt = datetime.combine(
+                ldate, datetime.strptime(start, "%H:%M").time(), tzinfo=KYIV
+            )
         except ValueError:
             continue
         # Skip lessons that already started today (and earlier days entirely).

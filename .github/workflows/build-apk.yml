@@ -25,12 +25,12 @@ jobs:
         uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.5'
+          flutter-version: '3.38.0'
           cache: true
 
       - name: Cache Gradle and pub
@@ -75,29 +75,30 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
 
+          # flutter/pubspec.yaml is the single source of truth for runtime
+          # dependencies. Parse its top-level "dependencies:" block and merge
+          # every entry into the pubspec that "flutter create" generated,
+          # skipping any name that already exists (e.g. cupertino_icons).
           pubspec = Path("ukrduzt_app/pubspec.yaml")
-          snippet_path = Path("flutter/pubspec_dependencies_snippet.txt")
+          source = Path("flutter/pubspec.yaml")
 
           text = pubspec.read_text(encoding="utf-8")
           deps = []
 
-          if snippet_path.exists():
-              snippet = snippet_path.read_text(encoding="utf-8")
-              for line in snippet.splitlines():
-                  stripped = line.strip()
-                  if (
-                      not stripped
-                      or stripped.startswith("#")
-                      or stripped.startswith("dependencies:")
-                      or stripped.startswith("flutter:")
-                      or stripped.startswith("sdk:")
-                  ):
+          if source.exists():
+              src = source.read_text(encoding="utf-8")
+              in_deps = False
+              for line in src.splitlines():
+                  # A non-indented, non-blank line is a top-level key: it
+                  # opens/closes the dependencies section.
+                  if line and not line.startswith((" ", "\t")):
+                      in_deps = line.startswith("dependencies:")
                       continue
-                  if line.startswith("  "):
+                  if in_deps:
+                      stripped = line.strip()
+                      if not stripped or stripped.startswith("#"):
+                          continue
                       deps.append(line.rstrip("\r\n"))
-
-          if not any(d.split(":", 1)[0].strip() == "share_plus" for d in deps):
-              deps.append("  share_plus: ^10.1.4")
 
           anchor = "  cupertino_icons: ^1.0.8\n"
           insert_after = anchor if anchor in text else "dependencies:\n"

@@ -348,6 +348,133 @@ def test_upload_then_list_then_delete(monkeypatch, _isolated_db):
         assert again.status_code == 404
 
 
+# ---------------------------------------------------------------------------
+# POST /api/v1/parse-pdf — public, parse-only endpoint for a student who got
+# the PDF from a Telegram chat and wants to load it onto their own phone only
+# (no server-side persistence, no X-Sync-Token). Mirrors the upload tests above
+# but asserts the no-persist, no-token, group-filter contract.
+# ---------------------------------------------------------------------------
+
+_REAL_FIXTURE = Path(__file__).parent / "fixtures" / "meh_1kurs_24.11-02.12.2026.pdf"
+
+
+def test_parse_pdf_rejects_non_pdf(monkeypatch, _isolated_db):
+    with _uploads_client(monkeypatch) as client:
+        resp = client.post(
+            "/api/v1/parse-pdf",
+            files={"file": ("not_a_pdf.txt", b"hello", "text/plain")},
+        )
+        assert resp.status_code == 400
+        assert "PDF" in resp.json()["detail"]
+
+
+def test_parse_pdf_rejects_pdf_named_but_not_pdf(monkeypatch, _isolated_db):
+    with _uploads_client(monkeypatch) as client:
+        resp = client.post(
+            "/api/v1/parse-pdf",
+            files={"file": ("fake.pdf", b"not a real pdf", "application/pdf")},
+        )
+        assert resp.status_code == 400
+        assert "%PDF" in resp.json()["detail"] or "заголовок" in resp.json()["detail"]
+
+
+def test_parse_pdf_returns_items_without_token(monkeypatch, _isolated_db):
+    # No SYNC_TOKEN → must succeed. Even with a token set it must succeed
+    # (the endpoint is public), checked in a separate test below.
+    monkeypatch.setattr(main, "SYNC_TOKEN", None, raising=False)
+    with _uploads_client(monkeypatch) as client:
+        resp = client.post(
+            "/api/v1/parse-pdf",
+            files={"file": ("rozklad.pdf", _MINIMAL_PDF_BYTES, "application/pdf")},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert isinstance(body["items"], list)
+        assert len(body["items"]) >= 1
+        assert body["original_name"] == "rozklad.pdf"
+        assert isinstance(body["warnings_count"], int)
+        assert isinstance(body["groups"], list)
+        # The item shape must match GET /api/v1/schedule so the app can drop
+        # these straight into LessonModel.fromJson / the schedule cache.
+        item = body["items"][0]
+        for key in (
+            "date", "group", "lesson_number", "time_start", "time_end",
+            "subject", "meeting_url", "meeting_code", "meeting_password",
+        ):
+            assert key in item, f"missing key {key!r} in parsed item"
+        # staleness_warning is always present: None when the schedule is
+        # current/future, a Ukrainian string when it looks like an old PDF.
+        # Don't assert its value here — it depends on the real run date.
+        assert "staleness_warning" in body
+        assert body["staleness_warning"] is None or isinstance(
+            body["staleness_warning"], str
+        )
+        # date_status drives the active/archive badge on «Додати файл» cards.
+        assert "date_status" in body
+        assert body["date_status"] in ("active", "archive")
+
+
+def test_parse_pdf_is_public_even_when_token_set(monkeypatch, _isolated_db):
+    # Unlike /admin/upload, /parse-pdf must NOT require X-Sync-Token —
+    # a student loads their own copy without curator privileges.
+    monkeypatch.setattr(main, "SYNC_TOKEN", "secret", raising=False)
+    with _uploads_client(monkeypatch) as client:
+        resp = client.post(
+            "/api/v1/parse-pdf",
+            files={"file": ("rozklad.pdf", _MINIMAL_PDF_BYTES, "application/pdf")},
+        )
+        assert resp.status_code == 200, resp.text
+        assert len(resp.json()["items"]) >= 1
+
+
+def test_parse_pdf_does_not_persist(monkeypatch, _isolated_db):
+    # The whole point of /parse-pdf: parse and return, but write nothing.
+    # After a call, the admin uploads list must still be empty.
+    monkeypatch.setattr(main, "SYNC_TOKEN", None, raising=False)
+    with _uploads_client(monkeypatch) as client:
+        before = client.get("/api/v1/admin/uploads").json()["uploads"]
+        resp = client.post(
+            "/api/v1/parse-pdf",
+            files={"file": ("rozklad.pdf", _MINIMAL_PDF_BYTES, "application/pdf")},
+        )
+        assert resp.status_code == 200
+        after = client.get("/api/v1/admin/uploads").json()["uploads"]
+        assert before == [] and after == [], "parse-pdf must not create a manual upload"
+
+
+def test_parse_pdf_filters_by_group_on_real_fixture(monkeypatch, _isolated_db):
+    # The real curator fixture has 4 groups / 106 lessons / 0 warnings.
+    monkeypatch.setattr(main, "SYNC_TOKEN", None, raising=False)
+    with _uploads_client(monkeypatch) as client:
+        with _REAL_FIXTURE.open("rb") as fh:
+            full = client.post(
+                "/api/v1/parse-pdf",
+                files={"file": ("meh_1kurs.pdf", fh.read(), "application/pdf")},
+            )
+        assert full.status_code == 200, full.text
+        body = full.json()
+        assert len(body["items"]) == 106
+        assert len(body["groups"]) == 4
+        assert body["warnings_count"] == 0
+
+        # Pick one real group from the response and filter by it.
+        target_group = body["groups"][0]
+        with _REAL_FIXTURE.open("rb") as fh:
+            filtered = client.post(
+                "/api/v1/parse-pdf",
+                files={"file": ("meh_1kurs.pdf", fh.read(), "application/pdf")},
+                params={"group": target_group},
+            )
+        assert filtered.status_code == 200, filtered.text
+        fbody = filtered.json()
+        # Filtered result is a strict subset of one group only…
+        assert 0 < len(fbody["items"]) < 106
+        assert all(it["group"] == target_group for it in fbody["items"])
+        # …but the reported groups still list every group in the file, so the
+        # student can see which groups exist even if their filter missed.
+        assert fbody["groups"] == body["groups"]
+
+
 def test_list_uploads_requires_token_when_set(monkeypatch, _isolated_db):
     monkeypatch.setattr(main, "SYNC_TOKEN", "secret", raising=False)
     with _uploads_client(monkeypatch) as client:

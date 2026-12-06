@@ -1,34 +1,66 @@
-# --- Python ---
+# ---- Flutter / Dart ----
+build/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+/pubspec.lock
+*.dart.js
+*.info.json
+*.js_
+*.js.deps
+*.js.map
+
+# Flutter project created by CI (build-apk workflow) — never committed.
+ukrduzt_app/
+
+# Android widget native build artifacts
+flutter/android_widget/**/build/
+**/.gradle/
+**/local.properties
+**/key.properties
+*.keystore
+*.jks
+key.jks
+
+# ---- Python / backend ----
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
-.pytest_cache/
+*.py[cod]
+*$py.class
 .venv/
 venv/
-.mypy_cache/
+env/
+.Python
 *.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.mypy_cache/
+.ruff_cache/
+*.log
+.env
+.env.*
 
-# --- Backend runtime data (SQLite + downloaded PDFs) ---
-backend/data/
+# Runtime data. The seed DB backend/data/schedule.db IS committed on purpose
+# (instant first-boot data before the portal sync runs; init_db() creates the
+# schema with CREATE TABLE IF NOT EXISTS so it is never overwritten). Ignore
+# journals, WAL/SHM, backups, and everything under downloads/ so transient
+# runtime files never enter history.
+backend/data/*.db-journal
+backend/data/*.db-wal
+backend/data/*.db-shm
+backend/data/*.db.bak
+backend/data/*.db.bkp
 backend/downloads/
+downloads/
 
-# --- Generated Flutter app (created by CI from flutter/) ---
-ukrduzt_app/
-**/.dart_tool/
-**/.flutter-plugins
-**/.flutter-plugins-dependencies
-**/build/
-*.apk
-*.aab
-
-# --- Android signing secrets ---
-*.jks
-*.keystore
-key.properties
-
-# --- Editor / OS ---
-.DS_Store
+# ---- IDE / OS ----
 .idea/
 .vscode/
+*.iml
 *.swp
+.DS_Store
+Thumbs.db

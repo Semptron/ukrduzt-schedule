@@ -29,11 +29,15 @@ whitespace.
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
+import json
 import logging
 import os
 import sys
 import time
+import traceback as tb_mod
+import uuid
 from typing import Any
 
 # Set once per HTTP request (or per background sync) and read by JsonFormatter
@@ -102,13 +106,10 @@ class JsonFormatter(logging.Formatter):
     def formatException(self, exc_info) -> str:  # type: ignore[override]
         # Keep the traceback as a single \n-joined string so the JSON line
         # stays one line; the aggregator can split on \n if it wants.
-        import traceback as tb_mod
         return "".join(tb_mod.format_exception(*exc_info))
 
 
 def _dumps(payload: dict[str, Any]) -> str:
-    import json
-
     return json.dumps(
         payload,
         ensure_ascii=False,
@@ -149,8 +150,6 @@ def with_request_id(rid: str | None):
     Usage in a background task: ``with with_request_id("sync-abc"): run_sync()``
     so all log lines during that sync share the id. Returns a context manager.
     """
-    import contextlib
-
     @contextlib.contextmanager
     def _cm():
         token = request_id_var.set(rid)
@@ -164,6 +163,4 @@ def with_request_id(rid: str | None):
 
 def new_request_id() -> str:
     """Generate a short, URL-safe id for a request/sync."""
-    import uuid
-
     return uuid.uuid4().hex[:12]

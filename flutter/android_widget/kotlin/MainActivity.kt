@@ -38,14 +38,17 @@ class MainActivity : FlutterActivity() {
                             NextLessonWidgetProvider.PREFS,
                             Context.MODE_PRIVATE,
                         )
-                        prefs.edit()
-                            .putString(NextLessonWidgetProvider.KEY_GROUP, group)
-                            .apply()
-                        if (!apiBase.isNullOrEmpty()) {
-                            prefs.edit()
-                                .putString(NextLessonWidgetProvider.KEY_API_BASE, apiBase)
-                                .apply()
-                        }
+                        // Single editor pass: write the group and (if provided)
+                        // the API base in one apply() rather than two.
+                        prefs.edit().apply {
+                            putString(NextLessonWidgetProvider.KEY_GROUP, group)
+                            if (!apiBase.isNullOrEmpty()) {
+                                putString(
+                                    NextLessonWidgetProvider.KEY_API_BASE,
+                                    apiBase,
+                                )
+                            }
+                        }.apply()
                         // Redraw right away + kick the periodic worker so the
                         // first fetch happens now rather than in ≤15 min.
                         NextLessonWidgetProvider.refreshAll(this)

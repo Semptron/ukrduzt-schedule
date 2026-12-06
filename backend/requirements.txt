@@ -1,18 +1,23 @@
 # Pinned with upper bounds: FastAPI/Starlette occasionally break across
 # minor releases, and a free-floating >= would let CI silently break on us.
 fastapi>=0.115.0,<0.120
-uvicorn[standard]>=0.30.0,<0.35
+uvicorn[standard]>=0.34.0,<0.35
 # python-multipart is required by FastAPI's UploadFile / Form handling
 # (used by the manual schedule upload endpoint).
-python-multipart>=0.0.9,<0.1
-pdfplumber>=0.11.0,<0.13
-httpx>=0.27.0,<0.29
-beautifulsoup4>=4.12.0,<4.14
+python-multipart>=0.0.20,<0.1
+pdfplumber>=0.11.4,<0.13
+httpx>=0.28.0,<0.29
+beautifulsoup4>=4.13.0,<4.14
 # boto3 for off-site SQLite backups to an S3-compatible bucket (Supabase
 # Storage / Cloudflare R2 / MinIO). Loaded lazily, so the app still runs
 # when the bucket is unconfigured — see backup.py.
-boto3>=1.34.0,<2.0
+boto3>=1.36.0,<2.0
 # slowapi: per-IP rate limiting on the public schedule endpoints (60/min)
 # and the admin/sync endpoints (5/min), so a single client can't starve the
 # Render free instance. Disabled in tests via the test client's fixed IP.
 slowapi>=0.1.9,<0.2
+# tzdata: IANA timezone database for zoneinfo. The Docker image installs the
+# system tzdata package too (see backend/Dockerfile), so this is a fallback
+# for hosts/dev machines without /usr/share/zoneinfo. Europe/Kyiv observes
+# EU DST (UTC+2 winter / UTC+3 summer); tzutil.py uses ZoneInfo("Europe/Kyiv").
+tzdata>=2024.2

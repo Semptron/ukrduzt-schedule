@@ -59,6 +59,11 @@ class NextLessonWidgetProvider : AppWidgetProvider() {
         const val KEY_PAYLOAD_STARTS_IN = "starts_in"
         const val KEY_HAS_LESSON = "has_lesson"
 
+        // Fallback API base when the app hasn't pushed one into widget prefs
+        // yet (first install, or the Flutter side hasn't run). Matches the
+        // default baked into api_config.dart.
+        const val DEFAULT_API_BASE = "https://ukrduzt-schedule.onrender.com"
+
         /**
          * Re-render every installed widget from outside [onUpdate] (e.g. after
          * the Flutter app writes a new group). Called by the app's MainActivity
@@ -165,8 +170,8 @@ class WidgetFetchWorker(
         }
         val base = prefs.getString(
             NextLessonWidgetProvider.KEY_API_BASE,
-            "https://ukrduzt-schedule.onrender.com",
-        ) ?: "https://ukrduzt-schedule.onrender.com"
+            NextLessonWidgetProvider.DEFAULT_API_BASE,
+        ) ?: NextLessonWidgetProvider.DEFAULT_API_BASE
         val url = URL("$base/api/v1/widget/${java.net.URLEncoder.encode(group, "UTF-8")}")
         try {
             val conn = (url.openConnection() as HttpURLConnection).apply {

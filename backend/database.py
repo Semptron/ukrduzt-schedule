@@ -545,6 +545,7 @@ def query_lessons(
         # composite that the sort below already groups together. When the
         # caller restricted to a single source there's nothing to shadow, so we
         # skip the dedup pass entirely.
+        shadowed_keys: set[tuple] = set()
         if restrict_source:
             deduped_rows = matched_rows
         else:
@@ -556,11 +557,13 @@ def query_lessons(
                     manual_seen.add(
                         (r["date"], r["group_name"], int(r["lesson_number"]))
                     )
+            # Second pass: drop portal rows that a manual row shadows, and
+            # remember the shadowed keys so the surviving manual row can be
+            # flagged "overridden" (UI: 📄🌐 "replaced the site version").
             for r in matched_rows:
-                if (
-                    r["source_type"] == SOURCE_PORTAL
-                    and (r["date"], r["group_name"], int(r["lesson_number"])) in manual_seen
-                ):
+                key = (r["date"], r["group_name"], int(r["lesson_number"]))
+                if r["source_type"] == SOURCE_PORTAL and key in manual_seen:
+                    shadowed_keys.add(key)
                     continue  # portal row shadowed by a manual one
                 deduped_rows.append(r)
 
@@ -591,6 +594,12 @@ def query_lessons(
                     # Surface the source so the UI can badge "from curator".
                     "source_type": r["source_type"],
                     "source_name": r["source_name"],
+                    # True when this manual row replaced a portal row for the
+                    # same (date, group, pair) — the UI shows a "📄🌐 replaced"
+                    # badge and offers "show the site version". False otherwise
+                    # (incl. single-source queries, where nothing is shadowed).
+                    "overridden": r["source_type"] == SOURCE_MANUAL
+                        and (r["date"], r["group_name"], int(r["lesson_number"])) in shadowed_keys,
                 }
             )
             if item:

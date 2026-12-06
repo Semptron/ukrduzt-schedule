@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 from quality import (
     is_valid_group,
     is_valid_teacher,
+    pdf_date_status,
     quality_report,
     sanitize_lesson,
     sanitize_lessons,
+    stale_lesson_warning,
 )
 
 
@@ -117,3 +121,86 @@ def test_quality_report_counts():
     assert report["with_room"] == 3
     assert report["with_teacher"] == 2
     assert 0 < report["teacher_coverage"] < 1
+
+
+# --- stale_lesson_warning ---------------------------------------------------
+
+_TODAY = date(2026, 12, 2)
+
+
+def test_stale_warning_none_when_schedule_is_current():
+    # Newest date is today → no warning.
+    items = [_lesson(date="24.11.2026"), _lesson(date="02.12.2026")]
+    assert stale_lesson_warning(items, today=_TODAY) is None
+
+
+def test_stale_warning_none_when_future_schedule():
+    items = [_lesson(date="01.06.2027")]
+    assert stale_lesson_warning(items, today=_TODAY) is None
+
+
+def test_stale_warning_when_whole_schedule_is_old():
+    # Newest date is 40 days before today → warn, and mention the date.
+    items = [_lesson(date="01.10.2026")]  # 2026-10-01, >30d before 2026-12-02
+    msg = stale_lesson_warning(items, today=_TODAY)
+    assert msg is not None
+    assert "01.10.2026" in msg
+    assert "старий" in msg
+
+
+def test_stale_warning_boundary_30_days():
+    # Exactly 30 days before today → NOT stale (strictly less-than 30 triggers).
+    items = [_lesson(date="02.11.2026")]  # exactly 30 days before 2026-12-02
+    assert stale_lesson_warning(items, today=_TODAY) is None
+    # 31 days before → stale.
+    items_old = [_lesson(date="01.11.2026")]
+    assert stale_lesson_warning(items_old, today=_TODAY) is not None
+
+
+def test_stale_warning_picks_newest_date():
+    # One old + one current → newest is current → no warning.
+    items = [_lesson(date="01.01.2020"), _lesson(date="02.12.2026")]
+    assert stale_lesson_warning(items, today=_TODAY) is None
+
+
+def test_stale_warning_none_on_empty_or_unparseable():
+    assert stale_lesson_warning([], today=_TODAY) is None
+    assert stale_lesson_warning([_lesson(date="not-a-date")], today=_TODAY) is None
+
+
+def test_stale_warning_defaults_to_real_today():
+    # No today injected → uses date.today(); just assert it returns None for
+    # a clearly-future schedule (no crash, type-correct).
+    items = [_lesson(date="01.06.2099")]
+    assert stale_lesson_warning(items) is None
+
+
+# --- pdf_date_status --------------------------------------------------------
+
+def test_pdf_status_active_when_current_or_future():
+    assert pdf_date_status([_lesson(date="02.12.2026")], today=_TODAY) == "active"
+    assert pdf_date_status([_lesson(date="01.06.2027")], today=_TODAY) == "active"
+
+
+def test_pdf_status_archive_when_all_past():
+    assert pdf_date_status([_lesson(date="01.01.2020")], today=_TODAY) == "archive"
+
+
+def test_pdf_status_active_when_mixed_past_and_future():
+    items = [_lesson(date="01.01.2020"), _lesson(date="02.12.2026")]
+    assert pdf_date_status(items, today=_TODAY) == "active"
+
+
+def test_pdf_status_archive_on_empty_or_unparseable():
+    assert pdf_date_status([], today=_TODAY) == "archive"
+    assert pdf_date_status([_lesson(date="not-a-date")], today=_TODAY) == "archive"
+
+
+def test_pdf_status_boundary_today_is_active():
+    # A lesson dated exactly today → active (current semester still on).
+    assert pdf_date_status([_lesson(date="02.12.2026")], today=_TODAY) == "active"
+
+
+def test_pdf_status_defaults_to_real_today():
+    # Clearly-future schedule → active regardless of the real run date.
+    assert pdf_date_status([_lesson(date="01.06.2099")]) == "active"

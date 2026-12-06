@@ -8,9 +8,9 @@
 //   student abroad with a device in another timezone still gets the reminder
 //   at the right Kyiv wallclock moment.
 // - Lesson times from schedule_screen come as "Kyiv wallclock tagged UTC"
-//   (see _parseLessonDateTime fix). We convert to a real Europe/Kyiv TZDateTime
-//   by subtracting the +2h offset and re-tagging in Kyiv. (UA has no DST
-//   since 2014, so a fixed +2 is correct and avoids the tz database.)
+//   (see _parseLessonDateTime fix). We convert to a real Europe/Kyiv
+//   TZDateTime directly from the wallclock fields — the tz database applies
+//   DST (UTC+2 winter / UTC+3 summer). A fixed +2h would be wrong in summer.
 // - Android 13+ requires SCHEDULE_EXACT_ALARM + POST_NOTIFICATIONS. We request
 //   POST_NOTIFICATIONS at first enable; exact alarms are granted by the
 //   manifest (see AndroidManifest snippet below). On older Android / iOS the
@@ -28,6 +28,7 @@ import 'dart:async';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/data/latest_all.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
+import 'kyiv_time.dart';
 
 class ReminderService {
   ReminderService._();
@@ -36,9 +37,6 @@ class ReminderService {
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
   bool _initialized = false;
-
-  // Kyiv offset: UTC+2, no DST in Ukraine since 2014.
-  static const Duration _kyivOffset = Duration(hours: 2);
 
   Future<void> init() async {
     if (_initialized) return;
@@ -89,11 +87,32 @@ class ReminderService {
   /// Converts a "Kyiv wallclock tagged UTC" DateTime (as produced by
   /// _parseLessonDateTime) into a real Europe/Kyiv TZDateTime.
   tz.TZDateTime _kyivMoment(DateTime kyivWallclockUtcTagged) {
-    final realUtc = kyivWallclockUtcTagged.subtract(_kyivOffset);
     try {
       final loc = tz.getLocation('Europe/Kyiv');
-      return tz.TZDateTime.from(realUtc, loc);
+      // Build the Kyiv-local datetime straight from the wallclock fields.
+      // The tz database resolves the correct DST offset (UTC+2 / UTC+3) for
+      // that wallclock — no manual +2h subtraction, which would be wrong in
+      // summer. Lesson times are daytime, never on a transition night.
+      return tz.TZDateTime(
+        loc,
+        kyivWallclockUtcTagged.year,
+        kyivWallclockUtcTagged.month,
+        kyivWallclockUtcTagged.day,
+        kyivWallclockUtcTagged.hour,
+        kyivWallclockUtcTagged.minute,
+      );
     } catch (_) {
+      // Fallback if the tz database isn't loaded: use the DST-aware offset
+      // from kyiv_time.dart to recover the real UTC instant, then tag UTC.
+      final probe = DateTime.utc(
+        kyivWallclockUtcTagged.year,
+        kyivWallclockUtcTagged.month,
+        kyivWallclockUtcTagged.day,
+        kyivWallclockUtcTagged.hour,
+        kyivWallclockUtcTagged.minute,
+      );
+      final realUtc =
+          kyivWallclockUtcTagged.subtract(Duration(minutes: kyivOffsetMinutes(probe)));
       return tz.TZDateTime.utc(
         realUtc.year,
         realUtc.month,

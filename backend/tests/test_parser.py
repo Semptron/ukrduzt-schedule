@@ -20,9 +20,9 @@ def test_detect_lesson_number_explicit_and_fallback():
     assert detect_lesson_number(["24.11.2026", "3", "text"], fallback_counter=1) == 3
     assert detect_lesson_number(["24.11.2026", "2 пара", "text"], fallback_counter=1) == 2
     assert detect_lesson_number(["Вівторок", "", "text"], fallback_counter=5) == 5
-    # fallback is clamped to MAX_LESSON_NUMBER (9): a 9th pair is now a real
-    # slot, not silently renumbered to 8.
-    assert detect_lesson_number(["Вівторок", "", "text"], fallback_counter=12) == 9
+    # fallback is clamped to MAX_LESSON_NUMBER (8): УкрДУЗТ має лише 8 пар,
+    # тож лічильник, що вийшов за межі, обрізається до 8, а не до 9.
+    assert detect_lesson_number(["Вівторок", "", "text"], fallback_counter=12) == 8
 
 
 def test_parse_cell_standard_lesson():
@@ -140,11 +140,12 @@ def test_extract_year_from_filename_cyrillic():
     assert _extract_year_from_filename("sample.pdf") is None
 
 
-def test_detect_lesson_number_supports_ninth_pair():
-    """A 9th pair must be detected, not silently clamped to 8."""
-    assert detect_lesson_number(["24.11.2026", "9", "text"], fallback_counter=1) == 9
-    assert detect_lesson_number(["9 пара"], fallback_counter=1) == 9
-    assert 9 in BELLS  # the bell table has a 9th slot
+def test_detect_lesson_number_rejects_ninth_pair():
+    """УкрДУЗТ має лише 8 пар: '9' / '9 пара' не розпізнається як номер пари,
+    а лічильник fallback обрізається до 8, а не до 9."""
+    assert detect_lesson_number(["24.11.2026", "9", "text"], fallback_counter=1) == 1
+    assert detect_lesson_number(["9 пара"], fallback_counter=1) == 1
+    assert 9 not in BELLS  # у таблиці дзвінків немає 9-ї пари
 
 
 def test_normalize_teacher_name_swaps_reversed_initials():

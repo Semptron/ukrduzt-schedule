@@ -39,10 +39,19 @@ const Duration kScheduleTimeout = Duration(seconds: 30);
 
 /// Which schedule source the user is browsing.
 ///
-/// The portal is the scraped site; `manual` is a curator-uploaded file
-/// (see /api/v1/admin/upload). `all` keeps both and lets the backend dedup
-/// manual-over-portal for the same (date, group, pair). This is the "two
-/// sections" toggle in the UI: Розділ 1 = portal, Розділ 2 = manual.
+/// The portal is the scraped site (chip "Сайт"); `manual` is a
+/// curator-uploaded file (chip "Куратор", see /api/v1/admin/upload). `all`
+/// keeps both and lets the backend dedup manual-over-portal for the same
+/// (date, group, pair) — this is the chip "Усі", where every lesson is
+/// badged with its source so the student can tell site pairs from curator
+/// pairs at a glance.
+///
+/// UI rules:
+///  - The "Куратор" chip is shown only when curator data exists for the
+///    current group (see _hasManualData in _ScheduleScreenState).
+///  - On first launch (no saved preference) the default is the most
+///    authoritative source available: `manual` if curator data exists,
+///    otherwise `portal`. "Усі" is opt-in.
 enum ScheduleSource {
   portal,
   manual,

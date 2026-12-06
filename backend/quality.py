@@ -8,7 +8,10 @@ Used after PDF parse and when listing teachers/groups, so garbage
 from __future__ import annotations
 
 import re
+from datetime import date, timedelta
 from typing import Any
+
+from tzutil import kyiv_today
 
 from parser import (
     ROOM_RE,
@@ -176,3 +179,69 @@ def quality_report(items: list[dict[str, Any]]) -> dict[str, Any]:
         "with_teacher": with_teacher,
         "teacher_coverage": round(with_teacher / len(items), 3) if items else 0.0,
     }
+
+
+def _parse_dd_mm_yyyy(raw: str | None) -> date | None:
+    """Parse a "DD.MM.YYYY" lesson date into a ``date``. None on any error."""
+    if not raw:
+        return None
+    parts = raw.strip().split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        return date(int(parts[2]), int(parts[1]), int(parts[0]))
+    except (ValueError, IndexError):
+        return None
+
+
+def stale_lesson_warning(
+    lessons: list[dict[str, Any]], today: date | None = None
+) -> str | None:
+    """Warn when a freshly-parsed PDF looks like an *old* schedule.
+
+    Returns a human (Ukrainian) warning string when the newest lesson date in
+    the file is more than 30 days before ``today`` — i.e. the whole schedule
+    is in the past, which usually means the student loaded last semester's PDF
+    by mistake. Returns ``None`` when the schedule is current or future, or
+    when no date could be parsed.
+
+    ``today`` is injectable for tests; defaults to the real current date.
+    """
+    if not lessons:
+        return None
+    today = today or kyiv_today()
+    newest: date | None = None
+    for it in lessons:
+        d = _parse_dd_mm_yyyy(it.get("date"))
+        if d is not None and (newest is None or d > newest):
+            newest = d
+    if newest is None:
+        return None
+    if newest < today - timedelta(days=30):
+        return (
+            f"Найновіша дата у файлі — {newest.strftime('%d.%m.%Y')}, "
+            f"це понад 30 днів тому. Можливо, ви завантажили старий розклад?"
+        )
+    return None
+
+
+def pdf_date_status(
+    lessons: list[dict[str, Any]], today: date | None = None
+) -> str:
+    """Classify a parsed PDF as ``"active"`` or ``"archive"``.
+
+    Used for the badge on the «Додати файл» PDF cards: ``"active"`` when the
+    schedule covers at least one current or future date (still relevant this
+    semester), ``"archive"`` when every lesson date is in the past (semester
+    ended / an old PDF). Empty input → ``"archive"``.
+
+    ``today`` is injectable for tests; defaults to the real current date.
+    """
+    if not lessons:
+        return "archive"
+    today = today or kyiv_today()
+    for it in lessons:
+        d = _parse_dd_mm_yyyy(it.get("date"))
+        if d is not None and d >= today:
+            return "active"
+    return "archive"

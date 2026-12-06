@@ -27,6 +27,8 @@ from pathlib import Path
 
 import pdfplumber
 
+from tzutil import kyiv_now
+
 # ---------------------------------------------------------------------------
 # Constants & regexes
 # ---------------------------------------------------------------------------
@@ -49,12 +51,13 @@ SHORT_DATE_RE = re.compile(r"(?<!\d)(\d{1,2})\.(\d{2})(?!\.\d|\d)")
 # pdfplumber often extracts dates right-to-left: 6202.11.42 → 24.11.2026
 REVERSED_DATE_RE = re.compile(r"\b(\d{4})\.(\d{2})\.(\d{2})\b")
 
-# Lessons 1-9 are supported. A real 10th pair is rare but we clamp gracefully
-# in detect_lesson_number rather than silently misnumber it as 8.
-MAX_LESSON_NUMBER = 9
-LESSON_NUM_RE = re.compile(r"^[1-9]$")
+# Lessons 1-8 are supported — УкрДУЗТ має рівно 8 пар (див. BELLS нижче).
+# Щось більше за 8 — це сміття/зсув колонок, тож detect_lesson_number
+# обрізає лічильник до 8, а не нумерує неіснуючу пару.
+MAX_LESSON_NUMBER = 8
+LESSON_NUM_RE = re.compile(r"^[1-8]$")
 PAIR_RE = re.compile(
-    r"(?:\b([1-9])\s*(?:та|і|,|-|–)?\s*([1-9])?\s*пар\w*|\b([1-9])\s*пара\b)",
+    r"(?:\b([1-8])\s*(?:та|і|,|-|–)?\s*([1-8])?\s*пар\w*|\b([1-8])\s*пара\b)",
     re.IGNORECASE,
 )
 
@@ -70,7 +73,7 @@ ZOOM_RE = re.compile(r"https?://(?:[a-z0-9-]+\.)*zoom\.us/[^\s,;]+", re.IGNORECA
 # emits. Comparison is case-insensitive on a lowercased input, so "КОРОТВІВ"
 # and "коротвіВ" both match.
 _WEEKDAYS = [
-    "понеділок", "вівторок", "середа", "четвер", "п'ятниця", "пятниця",
+    "понеділок", "вівторок", "середа", "четвер", "п'ятниця", "п’ятниця", "пятниця",
     "субота", "неділя",
     "коніделоп", "коротвів", "адерес", "ревтеч", "яцинтя.п", "атобус", "яліден",
 ]
@@ -78,11 +81,11 @@ WEEKDAY_RE = re.compile(
     r"^(?:" + "|".join(re.escape(w) for w in _WEEKDAYS) + r")$",
     re.IGNORECASE,
 )
-# Inline-stripped weekday prefix (used inside parse_cell_to_lesson) mirrors
-# the same set, but as a substitution pattern rather than a full-match.
+# Same set as a prefix-stripping substitution pattern (used inside
+# parse_cell_to_lesson to drop a leading weekday before subject extraction).
+# Built from _WEEKDAYS so the two patterns can never drift apart.
 WEEKDAY_PREFIX_RE = re.compile(
-    r"^\s*(?:понеділок|вівторок|середа|четвер|п['’]?ятниця|субота|неділя|"
-    r"коніделоп|коротвів|адерес|ревтеч|яцинтя.п|атобус|яліден)"
+    r"^\s*(?:" + "|".join(re.escape(w) for w in _WEEKDAYS) + r")"
     r"\s*[,.;:|()\-–]*\s*",
     re.IGNORECASE,
 )
@@ -157,9 +160,6 @@ BELLS: dict[int, tuple[str, str]] = {
     6: ("16:40", "18:00"),
     7: ("18:10", "19:30"),
     8: ("19:40", "21:00"),
-    # 9th pair is rare; if present, use a plausible late-evening slot. The
-    # parser still records it with this time so clients can show it.
-    9: ("21:10", "22:30"),
 }
 
 
@@ -168,14 +168,14 @@ BELLS: dict[int, tuple[str, str]] = {
 # ---------------------------------------------------------------------------
 
 def _now_local() -> datetime:
-    """Return the current local time.
+    """Return the current Europe/Kyiv moment (aware), independent of TZ env.
 
-    The container should run with ``TZ=Europe/Kyiv`` (set in docker-compose).
-    We honour ``TZ`` via ``datetime.now()`` which respects the process locale.
-    If a future deployment overrides this, prefer passing ``fallback_year``
-    explicitly rather than relying on the wall clock.
+    Used to infer the year of short dates (e.g. "5 листопада") from the
+    current Kyiv date. Using ``zoneinfo`` instead of a naive ``datetime.now()``
+    keeps this correct even if the server's ``TZ`` is not set to Kyiv (DST is
+    applied automatically: UTC+2 winter / UTC+3 summer).
     """
-    return datetime.now()
+    return kyiv_now()
 
 
 # ---------------------------------------------------------------------------
@@ -411,18 +411,29 @@ def normalize_teacher_name(raw_teacher: str | None) -> str | None:
     return None
 
 
+def _lesson_num_from_text(txt: str) -> int | None:
+    """Return the lesson number encoded in a single cleaned cell, or None.
+
+    A cell may contain a bare digit ("3") or a phrase like "3 пара" / "3 та 5
+    пари"; we take the first number in either form.
+    """
+    if LESSON_NUM_RE.match(txt):
+        return int(txt)
+    m = PAIR_RE.search(txt)
+    if m:
+        num_str = m.group(1) or m.group(3)
+        if num_str:
+            return int(num_str)
+    return None
+
+
 def detect_lesson_number(row: list, fallback_counter: int) -> int:
     for cell in row:
         if cell is None:
             continue
-        txt = clean_cell(cell)
-        if LESSON_NUM_RE.match(txt):
-            return int(txt)
-        m = PAIR_RE.search(txt)
-        if m:
-            num_str = m.group(1) or m.group(3)
-            if num_str:
-                return int(num_str)
+        n = _lesson_num_from_text(clean_cell(cell))
+        if n is not None:
+            return n
     return min(max(fallback_counter, 1), MAX_LESSON_NUMBER)
 
 
@@ -569,6 +580,11 @@ def parse_cell_to_lesson(date_str, group, lesson_number, raw_text, warnings):
     if not lesson_type and not room and not meeting_url:
         if not teacher:
             return None
+    # Warn whenever the lesson is missing a type, or missing both a room and a
+    # URL (i.e. we can't tell the student where to be). The "all meta missing
+    # + no teacher" case above already returned None, so reaching here means
+    # the row is usable but incomplete.
+    if not lesson_type or (not room and not meeting_url):
         warnings.append(
             ParseWarning(
                 date=date_str,
@@ -578,27 +594,13 @@ def parse_cell_to_lesson(date_str, group, lesson_number, raw_text, warnings):
                 raw=cleaned,
             )
         )
-    elif not lesson_type or (not room and not meeting_url):
-        warnings.append(
-            ParseWarning(
-                date=date_str,
-                lesson_number=lesson_number,
-                group=group,
-                reason="missing_type_or_location",
-                raw=cleaned,
-            )
-        )
-
-    # If room still missing, try again on cleaned text with fixed ROOM_RE
-    if not room:
-        rm = ROOM_RE.search(cleaned)
-        if rm:
-            room = rm.group(0)
 
     # Never store room/url as teacher
     teacher = normalize_teacher_name(teacher)
 
-    # 9th pair is rare; if it slips through we still want a time, not 00:00.
+    # УкрДУЗТ має рівно 8 пар, тож lesson_number завжди 1-8 і BELLS має відповідний
+    # запис. Гілка нижче — суто захисний fallback для довільного вхідного номеру
+    # (напр. прямий виклик з тесту), щоб не падати з KeyError.
     bell = BELLS.get(lesson_number)
     if bell is None:
         time_start, time_end = "00:00", "00:00"
@@ -717,16 +719,10 @@ def _parse_table(table_obj, fallback_year, warnings):
 
         lesson_num = None
         for ci in range(min(3, len(cleaned))):
-            txt = cleaned[ci]
-            if LESSON_NUM_RE.match(txt):
-                lesson_num = int(txt)
+            n = _lesson_num_from_text(cleaned[ci])
+            if n is not None:
+                lesson_num = n
                 break
-            m = PAIR_RE.search(txt)
-            if m:
-                num_str = m.group(1) or m.group(3)
-                if num_str:
-                    lesson_num = int(num_str)
-                    break
         if lesson_num is None:
             continue
 
@@ -835,6 +831,7 @@ def parse_schedule_pdf_detailed(source, filename: str | None = None) -> dict:
     results = []
     warnings = []
     fallback_year = _extract_year_from_filename(name_hint)
+    total_text_chars = 0
 
     with pdfplumber.open(pdf_source) as pdf:
         for page in pdf.pages:
@@ -843,6 +840,10 @@ def parse_schedule_pdf_detailed(source, filename: str | None = None) -> dict:
                 years = re.findall(r"\b(202[4-9]|203\d)\b", page_txt)
                 if years:
                     fallback_year = years[-1]
+
+            # Count extractable characters to diagnose image-only/scanned PDFs
+            # later (a scan has no text layer → page.chars is empty).
+            total_text_chars += len(page.chars)
 
             tables = page.find_tables() or []
             if not tables:
@@ -885,6 +886,40 @@ def parse_schedule_pdf_detailed(source, filename: str | None = None) -> dict:
         return (y, m, d, it.group, it.lesson_number)
 
     deduped.sort(key=_sort_key)
+
+    if not deduped:
+        # Diagnose WHY nothing was recognized so the curator isn't left
+        # guessing. A scanned/image PDF has no text layer (≈0 chars); a text
+        # PDF with no recognized tables/lessons is a non-standard layout.
+        if total_text_chars < 50:
+            warnings.append(
+                ParseWarning(
+                    date=None,
+                    lesson_number=None,
+                    group=None,
+                    reason=(
+                        "У PDF немає текстового шару — це, ймовірно, скан або "
+                        "зображення. Пари не розпізнано; потрібен OCR або "
+                        "текстовий PDF-розклад."
+                    ),
+                    raw="",
+                )
+            )
+        else:
+            warnings.append(
+                ParseWarning(
+                    date=None,
+                    lesson_number=None,
+                    group=None,
+                    reason=(
+                        f"Текст знайдено ({total_text_chars} символів), але "
+                        "таблиць і пар не розпізнано — нестандартний формат. "
+                        "Перевірте, що це PDF-розклад УкрДУЗТ, а не графік "
+                        "навчального процесу."
+                    ),
+                    raw="",
+                )
+            )
 
     return {
         "lessons": [asdict(r) for r in deduped],

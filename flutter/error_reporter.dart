@@ -11,7 +11,7 @@
 //   reportException()/reportError() is a no-op. This keeps unit tests
 //   (which run without a DSN) silent and lets local dev work without a
 //   Sentry account.
-// - sentry_flutter is a normal pub dependency (see pubspec_dependencies_snippet).
+// - sentry_flutter is a normal pub dependency (see flutter/pubspec.yaml).
 //   In tests, the SDK initialises but with no DSN it does nothing; the
 //   existing top-level helper tests in schedule_screen_test.dart never
 //   call into this file, so there's no network dependency.

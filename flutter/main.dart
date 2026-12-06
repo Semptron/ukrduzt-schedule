@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'api_config.dart' show kApiBaseUrl, kInitialGroup;
 import 'deep_link_service.dart';
 import 'error_reporter.dart';
+import 'home_screen.dart';
 import 'manual_upload_screen.dart';
 import 'schedule_screen.dart';
 import 'teacher_search_screen.dart';
@@ -84,6 +85,11 @@ class _MainShellState extends State<_MainShell> {
   @override
   Widget build(BuildContext context) {
     final pages = [
+      HomeScreen(
+        apiBaseUrl: widget.apiBaseUrl,
+        // Перемкнути шелл на вкладку «Розклад» (індекс 1 після Головної).
+        onOpenSchedule: () => setState(() => _index = 1),
+      ),
       ScheduleScreen(
         apiBaseUrl: widget.apiBaseUrl,
         initialGroup: kInitialGroup,
@@ -91,7 +97,7 @@ class _MainShellState extends State<_MainShell> {
       ),
       TeacherSearchScreen(
         apiBaseUrl: widget.apiBaseUrl,
-        isActive: _index == 1,
+        isActive: _index == 2,
       ),
       ManualUploadScreen(apiBaseUrl: widget.apiBaseUrl),
     ];
@@ -105,6 +111,11 @@ class _MainShellState extends State<_MainShell> {
         onDestinationSelected: (idx) => setState(() => _index = idx),
         destinations: const [
           NavigationDestination(
+            icon: Icon(Icons.home_outlined),
+            selectedIcon: Icon(Icons.home, color: Color(0xFFD4AF37)),
+            label: 'Головна',
+          ),
+          NavigationDestination(
             icon: Icon(Icons.calendar_today_outlined),
             selectedIcon: Icon(Icons.calendar_today, color: Color(0xFFD4AF37)),
             label: 'Розклад',
@@ -115,21 +126,7 @@ class _MainShellState extends State<_MainShell> {
             label: 'Викладачі',
           ),
           NavigationDestination(
-            icon: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                Icon(Icons.upload_file_outlined),
-                Positioned(
-                  right: -6,
-                  top: -6,
-                  child: Icon(
-                    Icons.workspace_premium,
-                    size: 14,
-                    color: Color(0xFFD4AF37),
-                  ),
-                ),
-              ],
-            ),
+            icon: Icon(Icons.upload_file_outlined),
             selectedIcon: Icon(Icons.upload_file, color: Color(0xFFD4AF37)),
             label: 'Додати файл',
           ),

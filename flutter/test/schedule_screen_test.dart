@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 // The CI copies everything under flutter/ into lib/, so we import the
 // schedule_screen as if it were a library. These helpers are all top-level.
 import 'package:ukrduzt_app/schedule_screen.dart';
+import 'package:ukrduzt_app/kyiv_time.dart';
 
 void main() {
   group('LessonModel.fromJson', () {
@@ -226,6 +227,13 @@ void main() {
       expect(icsFormatUtc(dt), '20261124T100000Z');
     });
 
+    test('subtracts EEST +3h in summer (DST, not the old +2h)', () {
+      // Kyiv wallclock 12:00 on 15 Jul 2026 (EEST, UTC+3) → 09:00 UTC.
+      // The previous hardcoded -2h would have produced 100000Z (wrong by 1h).
+      final dt = DateTime(2026, 7, 15, 12, 0);
+      expect(icsFormatUtc(dt), '20260715T090000Z');
+    });
+
     test('crosses midnight correctly', () {
       // Kyiv 01:30 → previous day 23:30 UTC.
       final dt = DateTime(2026, 11, 24, 1, 30);
@@ -235,6 +243,31 @@ void main() {
     test('pads single-digit fields', () {
       final dt = DateTime(2026, 1, 5, 9, 7);
       expect(icsFormatUtc(dt), '20260105T070700Z');
+    });
+  });
+
+  group('kyivOffsetMinutes', () {
+    test('winter is EET +120', () {
+      expect(kyivOffsetMinutes(DateTime.utc(2026, 11, 29, 12, 0)), 120);
+    });
+    test('summer is EEST +180', () {
+      expect(kyivOffsetMinutes(DateTime.utc(2026, 7, 15, 12, 0)), 180);
+    });
+    test('just before spring transition is still +120', () {
+      // 2026-03-29 00:59 UTC, before the 01:00 UTC transition → EET.
+      expect(kyivOffsetMinutes(DateTime.utc(2026, 3, 29, 0, 59)), 120);
+    });
+    test('at/after spring transition becomes +180', () {
+      // 2026-03-29 01:00 UTC = transition instant → EEST.
+      expect(kyivOffsetMinutes(DateTime.utc(2026, 3, 29, 1, 0)), 180);
+    });
+    test('just before fall transition is still +180', () {
+      // 2026-10-25 00:59 UTC, before the 01:00 UTC transition → EEST.
+      expect(kyivOffsetMinutes(DateTime.utc(2026, 10, 25, 0, 59)), 180);
+    });
+    test('at/after fall transition becomes +120', () {
+      // 2026-10-25 01:00 UTC = transition instant → EET.
+      expect(kyivOffsetMinutes(DateTime.utc(2026, 10, 25, 1, 0)), 120);
     });
   });
 }

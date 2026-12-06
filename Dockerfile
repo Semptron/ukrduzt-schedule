@@ -13,7 +13,7 @@
 # non-root uid 10001). The root .dockerignore keeps flutter/, docs/, .github/,
 # tests/ and caches out of the runtime image.
 
-FROM python:3.12-slim AS builder
+FROM python:3.13-slim AS builder
 WORKDIR /app
 ENV PIP_ROOT_USER_ACTION=ignore \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
@@ -21,7 +21,7 @@ ENV PIP_ROOT_USER_ACTION=ignore \
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir --user -r requirements.txt
 
-FROM python:3.12-slim AS runtime
+FROM python:3.13-slim AS runtime
 
 # tzdata: the parser infers the year of short dates from local Kyiv time.
 RUN apt-get update \

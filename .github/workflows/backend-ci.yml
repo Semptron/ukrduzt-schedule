@@ -32,7 +32,10 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v7
         with:
-          python-version: '3.12'
+          # Match the prod image (backend/Dockerfile uses python:3.13-slim):
+          # test what we ship, so a 3.13-specific regression surfaces in CI
+          # instead of on Render.
+          python-version: '3.13'
           cache: 'pip'
           cache-dependency-path: backend/requirements*.txt
 
