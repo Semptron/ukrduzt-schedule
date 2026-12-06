@@ -8,7 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 // CI copies everything under flutter/ into lib/, so we import the screen
 // as if it were a library.
-import 'package:ukrduzt_app/schedule_screen.dart';
+import 'package:ukrduzt_schedule/schedule_screen.dart';
 
 void main() {
   group('filterGroups', () {

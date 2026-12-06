@@ -6,7 +6,7 @@
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ukrduzt_app/widget_bridge.dart';
+import 'package:ukrduzt_schedule/widget_bridge.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

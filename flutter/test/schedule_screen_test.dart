@@ -9,8 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 // The CI copies everything under flutter/ into lib/, so we import the
 // schedule_screen as if it were a library. These helpers are all top-level.
-import 'package:ukrduzt_app/schedule_screen.dart';
-import 'package:ukrduzt_app/kyiv_time.dart';
+import 'package:ukrduzt_schedule/schedule_screen.dart';
+import 'package:ukrduzt_schedule/kyiv_time.dart';
 
 void main() {
   group('LessonModel.fromJson', () {

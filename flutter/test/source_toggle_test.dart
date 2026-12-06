@@ -6,8 +6,8 @@
 // this file into ukrduzt_app/test/.
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ukrduzt_app/api_config.dart';
-import 'package:ukrduzt_app/schedule_screen.dart' show kScheduleSourcePrefsKey;
+import 'package:ukrduzt_schedule/api_config.dart';
+import 'package:ukrduzt_schedule/schedule_screen.dart' show kScheduleSourcePrefsKey;
 
 void main() {
   group('sourceQueryValue', () {
