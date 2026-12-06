@@ -25,7 +25,7 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '21'
+          java-version: '17' # ВИКОРИСТОВУЄМО JAVA 17, ЩОБ УНИКНУТИ БАГУ jlink З ANDROID SDK 34
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -41,9 +41,9 @@ jobs:
             ~/.gradle/wrapper
             ukrduzt_app/.dart_tool
             ukrduzt_app/build
-          key: ${{ runner.os }}-gradle-pub-v19-${{ hashFiles('.github/workflows/build-apk.yml', 'flutter/**', '**/pubspec.yaml') }}
+          key: ${{ runner.os }}-gradle-pub-v20-${{ hashFiles('.github/workflows/build-apk.yml', 'flutter/**', '**/pubspec.yaml') }}
           restore-keys: |
-            ${{ runner.os }}-gradle-pub-v19-
+            ${{ runner.os }}-gradle-pub-v20-
 
       - name: Create Flutter project and copy app files
         run: |
@@ -561,11 +561,11 @@ jobs:
           set -e
           flutter pub get
 
-      - name: Upgrade Gradle to 8.3 (Compatible with Flutter 3.24 and AGP 8.3)
+      - name: Upgrade Gradle to 8.5 (Stable and compatible with Java 17/21 and Android SDK 34)
         working-directory: ukrduzt_app
         run: |
-          echo "Upgrading Gradle wrapper to 8.3..."
-          sed -i 's|distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-8.3-bin.zip|' android/gradle/wrapper/gradle-wrapper.properties
+          echo "Upgrading Gradle wrapper to 8.5..."
+          sed -i 's|distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-8.5-bin.zip|' android/gradle/wrapper/gradle-wrapper.properties
           echo "Updated gradle-wrapper.properties:"
           cat android/gradle/wrapper/gradle-wrapper.properties
 
@@ -591,7 +591,6 @@ jobs:
                       orig = text
                       
                       # Fix "Could not get unknown property 'flutter'" in plugins
-                      # by replacing flutter.* properties with safe hardcoded values.
                       text = re.sub(r"flutter\.compileSdkVersion", "34", text)
                       text = re.sub(r"flutter\.targetSdkVersion", "34", text)
                       text = re.sub(r"flutter\.ndkVersion", '"25.1.8937393"', text)
