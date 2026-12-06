@@ -9,7 +9,6 @@ version: 1.0.0+1
 environment:
   # app_links 7.x and package_info_plus 9.x need a recent Flutter.
   # CI pins flutter-version: '3.24.0' (see .github/workflows/build-apk.yml).
-  # Bump the floor and the CI pin together when a newer stable ships.
   sdk: '>=3.6.0 <4.0.0'
   flutter: '>=3.24.0'
 
@@ -17,39 +16,17 @@ dependencies:
   flutter:
     sdk: flutter
 
-  http: ^1.4.0
-  http_parser: ^4.1.0
-
+  # Виправлено: знижено версію http до 1.2.2, щоб уникнути конфлікту collection з share_plus
+  http: ^1.2.2
+  
   shared_preferences: ^2.5.0
-
   url_launcher: ^6.3.1
   share_plus: ^11.0.0
-
-  # file_picker lets the user choose a schedule PDF from the device and upload
-  # it to /api/v1/admin/upload (manual override of the portal schedule).
   file_picker: ^9.0.0
-
-  # Local notifications: "за N хв до пари" reminders. flutter_local_notifications
-  # schedules exact-time notifications via AlarmManager (Android) /
-  # UserNotifications (iOS); timezone is needed to schedule in Europe/Kyiv so
-  # a student abroad still gets the reminder at the right Kyiv moment.
   flutter_local_notifications: ^19.0.0
   timezone: ^0.10.0
-
-  # Crash/exception reporting via Sentry. Disabled at runtime when the
-  # SENTRY_DSN dart-define is absent (dev, tests), so the SDK initialises in
-  # a no-op state and never touches the network. Enable in a release build:
-  #   flutter build apk --release --dart-define=SENTRY_DSN=https://...@sentry.io/123
   sentry_flutter: ^9.0.0
   package_info_plus: ^9.0.0
-
-  # Deep-link support: ukrduzt://group/<id> opens the app on that group's
-  # schedule. app_links streams both cold-start intents and warm taps, so the
-  # same handler covers "app opened from a chat link" and "app already running
-  # and the user taps a link". The Android intent filter that owns the scheme
-  # is added by the build-apk workflow (see "Register ukrduzt:// deep link").
-  # app_links replaces the discontinued uni_links, whose Android module has no
-  # `namespace` and fails to configure under current AGP.
   app_links: ^7.0.0
 
 dev_dependencies:
