@@ -1,11 +1,3 @@
-# Root-level fallback requirements.txt — an exact copy of backend/requirements.txt.
-#
-# See docs/changes.md #39. This file exists only so the root fallback Dockerfile
-# (Dockerfile at the repo root) can `COPY backend/requirements.txt .` and have a
-# sibling requirements.txt present if a host mistakenly uses the root context
-# with a Dockerfile that references requirements.txt directly. The canonical
-# source of truth is backend/requirements.txt; keep these two files in sync.
-#
 # Pinned with upper bounds: FastAPI/Starlette occasionally break across
 # minor releases, and a free-floating >= would let CI silently break on us.
 fastapi>=0.115.0,<0.120
@@ -24,3 +16,12 @@ boto3>=1.36.0,<2.0
 # and the admin/sync endpoints (5/min), so a single client can't starve the
 # Render free instance. Disabled in tests via the test client's fixed IP.
 slowapi>=0.1.9,<0.2
+# tzdata: IANA timezone database for zoneinfo. The Docker image installs the
+# system tzdata package too (see backend/Dockerfile), so this is a fallback
+# for hosts/dev machines without /usr/share/zoneinfo. Europe/Kyiv observes
+# EU DST (UTC+2 winter / UTC+3 summer); tzutil.py uses ZoneInfo("Europe/Kyiv").
+tzdata>=2024.2
+
+# NOTE: This file is a fallback copy of backend/requirements.txt for hosts
+# that build from the repository root (see root Dockerfile). Keep in sync
+# with backend/requirements.txt — the latter is the source of truth.
