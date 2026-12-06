@@ -287,6 +287,66 @@ jobs:
               else:
                   gradle += "\ndependencies {\n" + work_dep + "\n}\n"
 
+          # flutter_local_notifications requires core library desugaring.
+          # Enable it and add the desugar_jdk_libs dependency.
+          if "coreLibraryDesugaringEnabled" not in gradle:
+              if is_kts:
+                  desugar_block = (
+                      "    compileOptions {\n"
+                      "        sourceCompatibility = JavaVersion.VERSION_17\n"
+                      "        targetCompatibility = JavaVersion.VERSION_17\n"
+                      "        isCoreLibraryDesugaringEnabled = true\n"
+                      "    }\n"
+                  )
+              else:
+                  desugar_block = (
+                      "    compileOptions {\n"
+                      "        sourceCompatibility JavaVersion.VERSION_17\n"
+                      "        targetCompatibility JavaVersion.VERSION_17\n"
+                      "        coreLibraryDesugaringEnabled true\n"
+                      "    }\n"
+                  )
+              # Prefer inserting inside an existing compileOptions block;
+              # otherwise inject a new one after the android { line / namespace.
+              if re.search(r"compileOptions\s*\{", gradle):
+                  if is_kts:
+                      gradle = re.sub(
+                          r"(compileOptions\s*\{)",
+                          r"\1\n        isCoreLibraryDesugaringEnabled = true",
+                          gradle,
+                          count=1,
+                      )
+                  else:
+                      gradle = re.sub(
+                          r"(compileOptions\s*\{)",
+                          r"\1\n        coreLibraryDesugaringEnabled true",
+                          gradle,
+                          count=1,
+                      )
+              else:
+                  gradle = re.sub(
+                      r"(android\s*\{)",
+                      r"\1\n" + desugar_block,
+                      gradle,
+                      count=1,
+                  )
+
+          desugar_dep = (
+              '    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")'
+              if is_kts
+              else "    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'"
+          )
+          if "desugar_jdk_libs" not in gradle:
+              if re.search(r"dependencies\s*\{", gradle):
+                  gradle = re.sub(
+                      r"(dependencies\s*\{)",
+                      r"\1\n" + desugar_dep,
+                      gradle,
+                      count=1,
+                  )
+              else:
+                  gradle += "\ndependencies {\n" + desugar_dep + "\n}\n"
+
           app_gradle.write_text(gradle, encoding="utf-8")
 
           gradle_props = android_dir / "gradle.properties"
