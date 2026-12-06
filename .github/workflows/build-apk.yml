@@ -224,11 +224,17 @@ jobs:
               manifest.write_text(text, encoding="utf-8")
           PY
 
-      - name: Configure Android SDK 35, namespace, and WorkManager in app/build.gradle
+      - name: Configure Android SDK 36, namespace, and WorkManager in app/build.gradle
         run: |
           python3 - <<'PY'
           import re
           from pathlib import Path
+
+          # Plugins (url_launcher_android, shared_preferences_android, etc.) now
+          # require compileSdk >= 36. Keep targetSdk at 36 as well so the app
+          # stays aligned with current Play / AndroidX expectations.
+          COMPILE_SDK = "36"
+          TARGET_SDK = "36"
 
           android_dir = Path("ukrduzt_app/android")
           app_gradle = android_dir / "app/build.gradle"
@@ -244,10 +250,10 @@ jobs:
           is_kts = app_gradle.suffix == ".kts"
           gradle = app_gradle.read_text(encoding="utf-8")
 
-          gradle = re.sub(r"(\bcompileSdk\s*=\s*)[^\r\n]+", r"\g<1>35", gradle)
-          gradle = re.sub(r"(\bcompileSdkVersion\s*(?:=\s*)?)[^\r\n]+", r"\g<1>35", gradle)
-          gradle = re.sub(r"(\btargetSdk\s*=\s*)[^\r\n]+", r"\g<1>35", gradle)
-          gradle = re.sub(r"(\btargetSdkVersion\s*(?:=\s*)?)[^\r\n]+", r"\g<1>35", gradle)
+          gradle = re.sub(r"(\bcompileSdk\s*=\s*)[^\r\n]+", rf"\g<1>{COMPILE_SDK}", gradle)
+          gradle = re.sub(r"(\bcompileSdkVersion\s*(?:=\s*)?)[^\r\n]+", rf"\g<1>{COMPILE_SDK}", gradle)
+          gradle = re.sub(r"(\btargetSdk\s*=\s*)[^\r\n]+", rf"\g<1>{TARGET_SDK}", gradle)
+          gradle = re.sub(r"(\btargetSdkVersion\s*(?:=\s*)?)[^\r\n]+", rf"\g<1>{TARGET_SDK}", gradle)
 
           ns_expr = 'namespace = "ua.edu.kart.schedule"' if is_kts else 'namespace "ua.edu.kart.schedule"'
           if re.search(r'\bnamespace\s*[=\s]+["\'][^"\']+["\']', gradle):
@@ -286,32 +292,32 @@ jobs:
           gradle_props = android_dir / "gradle.properties"
           if gradle_props.exists():
               gptxt = gradle_props.read_text(encoding="utf-8")
-              gptxt = re.sub(r"^(\s*android\.compileSdk\s*=\s*)\d+", r"\g<1>35", gptxt, flags=re.M)
-              gptxt = re.sub(r"^(\s*android\.targetSdk\s*=\s*)\d+", r"\g<1>35", gptxt, flags=re.M)
+              gptxt = re.sub(r"^(\s*android\.compileSdk\s*=\s*)\d+", rf"\g<1>{COMPILE_SDK}", gptxt, flags=re.M)
+              gptxt = re.sub(r"^(\s*android\.targetSdk\s*=\s*)\d+", rf"\g<1>{TARGET_SDK}", gptxt, flags=re.M)
               gradle_props.write_text(gptxt, encoding="utf-8")
 
           root_gradle = android_dir / "build.gradle"
           if root_gradle.exists():
               rtext = root_gradle.read_text(encoding="utf-8")
-              fallback = '''
-          subprojects { sub ->
-              sub.plugins.withId("com.android.library") {
+              fallback = f'''
+          subprojects {{ sub ->
+              sub.plugins.withId("com.android.library") {{
                   def androidExt = sub.extensions.findByName("android")
-                  if (androidExt != null) {
-                      if (!androidExt.hasProperty("compileSdkVersion") || androidExt.compileSdkVersion == null) {
-                          androidExt.compileSdkVersion = 35
-                      }
-                      if (!androidExt.ext.has("flutter")) {
+                  if (androidExt != null) {{
+                      if (!androidExt.hasProperty("compileSdkVersion") || androidExt.compileSdkVersion == null) {{
+                          androidExt.compileSdkVersion = {COMPILE_SDK}
+                      }}
+                      if (!androidExt.ext.has("flutter")) {{
                           androidExt.ext.set("flutter", [
-                              compileSdkVersion: 35,
+                              compileSdkVersion: {COMPILE_SDK},
                               minSdkVersion: 21,
-                              targetSdkVersion: 35,
+                              targetSdkVersion: {TARGET_SDK},
                               ndkVersion: ""
                           ])
-                      }
-                  }
-              }
-          }
+                      }}
+                  }}
+              }}
+          }}
           '''.strip()
               if 'sub.plugins.withId("com.android.library")' not in rtext:
                   marker = 'tasks.register("clean", Delete)'
