@@ -54,7 +54,7 @@ class UkrduztCorrespondenceApp extends StatelessWidget {
           surfaceTintColor: Colors.transparent,
           elevation: 0,
         ),
-        cardTheme: CardTheme(
+        cardTheme: CardThemeData(
           color: darkCard,
           elevation: 0,
           shape: RoundedRectangleBorder(
