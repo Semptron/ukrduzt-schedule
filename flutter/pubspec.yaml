@@ -8,10 +8,10 @@ version: 1.0.0+1
 
 environment:
   # app_links 7.x and package_info_plus 9.x need a recent Flutter.
-  # CI pins flutter-version: '3.50.2' (see .github/workflows/build-apk.yml).
+  # CI pins flutter-version: '3.24.0' (see .github/workflows/build-apk.yml).
   # Bump the floor and the CI pin together when a newer stable ships.
   sdk: '>=3.6.0 <4.0.0'
-  flutter: '>=3.38.0'
+  flutter: '>=3.24.0'
 
 dependencies:
   flutter:
