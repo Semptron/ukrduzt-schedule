@@ -13,11 +13,11 @@ from typing import Any
 
 from tzutil import to_ics_utc
 
+
 def escape_ics(value: str | None) -> str:
     """Escape a string for an iCalendar property value (RFC 5545 §3.3.11)."""
     if not value:
         return ""
-    # ВИПРАВЛЕНО: додано зворотні слеші для коректного екранування спеціальних символів
     return (
         value.replace("\\", "\\\\")
         .replace(";", "\\;")
@@ -46,7 +46,9 @@ def build_vevent(
     ltype = (it.get("lesson_type") or "").strip()
     room = (it.get("room") or "").strip()
     teacher_name = (it.get("teacher") or "").strip()
-    group_name = (it.get("group_name") or clean_group or "").strip()
+    # The caller passes the normalized query group as `clean_group`; lesson
+    # dicts use a "group" key but the canonical display value is clean_group.
+    group_name = clean_group.strip()
     lnum = it.get("lesson_number")
     type_suffix = f" ({ltype})" if ltype else ""
     desc_parts = [

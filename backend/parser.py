@@ -13,7 +13,6 @@ file object (``BytesIO``). When given a file object the caller must pass a
 
 Public API:
   parse_schedule_pdf_detailed(source, filename=None) -> {lessons, warnings}
-  parse_schedule_pdf(source, filename=None) -> list[dict]
   BELLS, clean_cell, detect_lesson_number, parse_cell_to_lesson, ...
 """
 
@@ -338,7 +337,9 @@ def _normalize_lesson_type(raw: str | None) -> str | None:
     for key, val in mapping.items():
         if t == key or t.startswith(key):
             return val
-    if t in ("конс", "екз", "экз") and not t.endswith("."):
+    # "конс" is already handled by the mapping above; only "екз"/"экз"
+    # reach here and need the trailing dot appended.
+    if t in ("екз", "экз") and not t.endswith("."):
         return t + "."
     return t
 
@@ -925,7 +926,3 @@ def parse_schedule_pdf_detailed(source, filename: str | None = None) -> dict:
         "lessons": [asdict(r) for r in deduped],
         "warnings": [asdict(w) for w in warnings],
     }
-
-
-def parse_schedule_pdf(source, filename: str | None = None) -> list:
-    return parse_schedule_pdf_detailed(source, filename=filename)["lessons"]

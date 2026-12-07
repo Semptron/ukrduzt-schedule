@@ -9,8 +9,8 @@ set -- uvicorn main:app --host 0.0.0.0 --port "$PORT" --workers 1 \
     --proxy-headers --forwarded-allow-ips="*"
 
 if [ "$(id -u)" = "0" ]; then
-    mkdir -p /app/data /app/downloads
-    chown -R app:app /app/data /app/downloads
+    mkdir -p /app/data
+    chown -R app:app /app/data
     exec runuser -u app -- "$@"
 fi
 

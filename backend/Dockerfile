@@ -24,8 +24,8 @@ WORKDIR /app
 COPY --from=builder --chown=app:app /root/.local /home/app/.local
 COPY --chown=app:app . .
 
-RUN mkdir -p /app/data /app/downloads \
- && chown -R app:app /app/data /app/downloads \
+RUN mkdir -p /app/data \
+ && chown -R app:app /app/data \
  && chmod +x /app/docker-entrypoint.sh
 
 ENV PATH=/home/app/.local/bin:$PATH \
