@@ -54,8 +54,9 @@ class UkrduztCorrespondenceApp extends StatelessWidget {
           surfaceTintColor: Colors.transparent,
           elevation: 0,
         ),
-        // ВИПРАВЛЕНО: CardThemeData замінено на CardTheme для сумісності з Flutter 3.24
-        cardTheme: const CardTheme(
+        // ThemeData.cardTheme expects CardThemeData since Flutter 3.27
+        // (the old CardTheme InheritedWidget is no longer assignable to it).
+        cardTheme: const CardThemeData(
           color: darkCard,
           elevation: 0,
           shape: RoundedRectangleBorder(

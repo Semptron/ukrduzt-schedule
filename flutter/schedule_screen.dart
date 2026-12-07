@@ -1272,7 +1272,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
         .replaceAll('\n', r'\n');
     String fmtUtc(DateTime dt) =>
         '${dt.year.toString().padLeft(4, '0')}${dt.month.toString().padLeft(2, '0')}${dt.day.toString().padLeft(2, '0')}T${dt.hour.toString().padLeft(2, '0')}${dt.minute.toString().padLeft(2, '0')}${dt.second.toString().padLeft(2, '0')}Z';
-    final now = DateTime.timestamp().toUtc();
+    final now = DateTime.timestamp();
     final stamp = fmtUtc(now);
 
     final buf = StringBuffer()
@@ -2050,7 +2050,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
             borderRadius: BorderRadius.circular(22),
             boxShadow: [
               BoxShadow(
-                color: _kGoldDark.withOpacity(0.35),
+                color: _kGoldDark.withValues(alpha: 0.35),
                 blurRadius: 8,
                 offset: const Offset(0, 2),
               ),
@@ -2231,12 +2231,12 @@ class _ScheduleScreenState extends State<ScheduleScreen>
         ),
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: _kGoldLight.withOpacity(0.65),
+          color: _kGoldLight.withValues(alpha: 0.65),
           width: 1.2,
         ),
         boxShadow: [
           BoxShadow(
-            color: _kGoldDark.withOpacity(0.18),
+            color: _kGoldDark.withValues(alpha: 0.18),
             blurRadius: 16,
             offset: const Offset(0, 4),
           ),
@@ -2411,7 +2411,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
               color: const Color(0xFF282318),
               shape: BoxShape.circle,
               border: Border.all(
-                color: _kGoldLight.withOpacity(0.45),
+                color: _kGoldLight.withValues(alpha: 0.45),
               ),
             ),
             child: IconButton(
@@ -2881,7 +2881,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                                       gradient: LinearGradient(
                                                         colors: [
                                                           const Color(0xFF4F4222)
-                                                              .withOpacity(0.75),
+                                                              .withValues(alpha: 0.75),
                                                           const Color(0xFF28241C),
                                                         ],
                                                       ),
@@ -2890,7 +2890,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                                               20),
                                                       border: Border.all(
                                                         color: _kGoldLight
-                                                            .withOpacity(0.55),
+                                                            .withValues(alpha: 0.55),
                                                       ),
                                                     ),
                                                     child: Row(

@@ -7,9 +7,13 @@ publish_to: 'none'
 version: 1.0.0+1
 
 environment:
-  # Flutter 3.24.0 використовує Dart 3.5.0
-  sdk: '>=3.5.0 <4.0.0'
-  flutter: '>=3.24.0'
+  # Flutter 3.50 (stable, Nov 2026) ships Dart 3.x. The floor is driven by the
+  # plugins: share_plus 13.x, app_links 7.x and package_info_plus 10.x all
+  # require Dart >=3.10, and flutter_local_notifications 23.x requires
+  # Flutter >=3.44. Pinning the floor to 3.50 lets every dependency move to
+  # its current major and removes the old Kotlin-1.7 / Dart-3.5 workarounds.
+  sdk: '>=3.10.0 <4.0.0'
+  flutter: '>=3.50.0'
 
 dependencies:
   flutter:
@@ -24,22 +28,23 @@ dependencies:
   http_parser: ^4.0.2
   shared_preferences: ^2.5.0
   url_launcher: ^6.3.1
-  share_plus: ^11.0.0
-  file_picker: ^9.0.0
-  flutter_local_notifications: ^19.0.0
-  timezone: ^0.10.0
-  sentry_flutter: ^9.0.0
+  share_plus: ^13.0.0
+  file_picker: ^13.0.0
+  flutter_local_notifications: ^23.0.0
+  timezone: ^0.11.0
+  sentry_flutter: ^10.0.0
 
-  # package_info_plus підтягується транзитивно через sentry_flutter
-  # (обмеження '>=1.0.0'). Пінуємо до 8.1.2, бо 9.x shipping'ує
-  # kotlin-stdlib 2.2.0, який Kotlin Gradle plugin проєкту (1.7.x) не може
-  # скомпілювати ('incompatible version of Kotlin ... expected 1.7.1').
-  # 8.1.2 використовує kotlin-stdlib 1.7.22 — сумісно. В самому застосунку
-  # package_info_plus напряму не імпортується; це лише транзитивний пін.
-  package_info_plus: 8.1.2
+  # package_info_plus: previously pinned to exactly 8.1.2 because 9.x shipped
+  # kotlin-stdlib 2.2.0, which the project's Kotlin Gradle plugin 1.7.x could
+  # not compile. The build-apk workflow now uses the Kotlin 2.2 toolchain
+  # (bundled with Flutter 3.50), so the workaround is gone and 10.x is current.
+  # Not imported directly in the app; declared to satisfy the
+  # depend_on_referenced_packages lint for the transitive use via sentry_flutter.
+  package_info_plus: ^10.0.0
 
-  # Використовуємо 6.4.1, оскільки 7.x вимагає неіснуючий Dart >=3.10.0
-  app_links: ^6.4.1
+  # app_links 7.x requires Dart >=3.10, satisfied by the Flutter 3.50 floor
+  # above (the old ^6.4.1 pin existed only because 7.x needed Dart >=3.10).
+  app_links: ^7.0.0
 
 dev_dependencies:
   flutter_test:

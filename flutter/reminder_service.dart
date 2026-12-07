@@ -2,8 +2,8 @@
 //
 // DESIGN
 // - A standalone service so the screen stays a pure widget: the screen calls
-//   ReminderService.instance.scheduleDay(lessons, leadMinutes) on refresh and
-//   cancelAll() on source switch.
+//   ReminderService.instance.scheduleOne(...) per lesson (looped in
+//   _rescheduleReminders) on refresh and cancelAll() on source switch.
 // - Notifications are scheduled in the Europe/Kyiv zone (TZ.DateTime) so a
 //   student abroad with a device in another timezone still gets the reminder
 //   at the right Kyiv wallclock moment.
@@ -49,13 +49,14 @@ class ReminderService {
       // ignore; getLocation throws if not found — we fall back below.
     }
     const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
-    const iosInit = DarwinInitializationSettings(
-      requestAlertPermission: true,
-      requestBadgePermission: true,
-      requestSoundPermission: true,
-    );
+    // iOS/macOS permission prompts are requested explicitly via
+    // requestPermissions() below; the deprecated request*Permission flags on
+    // DarwinInitializationSettings default to false in 18.x+ and are not set
+    // here.
+    const iosInit = DarwinInitializationSettings();
+    // flutter_local_notifications 23.x made `settings` a required named param.
     await _plugin.initialize(
-      const InitializationSettings(android: androidInit, iOS: iosInit),
+      settings: const InitializationSettings(android: androidInit, iOS: iosInit),
     );
     _initialized = true;
   }
@@ -147,12 +148,15 @@ class ReminderService {
     final teacherPart = (teacher ?? '').trim().isNotEmpty
         ? ' • ${(teacher!).trim()}'
         : '';
+    // flutter_local_notifications 23.x switched zonedSchedule to all-named
+    // params (id, scheduledDate, notificationDetails, androidScheduleMode are
+    // required; title/body are optional).
     await _plugin.zonedSchedule(
-      id,
-      'За $leadMinutes хв • $lessonNumber пара',
-      '$subject$roomPart$teacherPart',
-      fireAt,
-      const NotificationDetails(
+      id: id,
+      title: 'За $leadMinutes хв • $lessonNumber пара',
+      body: '$subject$roomPart$teacherPart',
+      scheduledDate: fireAt,
+      notificationDetails: const NotificationDetails(
         android: AndroidNotificationDetails(
           'ukrduzt_lesson_reminder',
           'Нагадування про пару',
@@ -171,25 +175,4 @@ class ReminderService {
     if (!_initialized) await init();
     await _plugin.cancelAll();
   }
-}
-
-/// Minimal lesson shape the reminder service needs. schedule_screen passes its
-/// LessonModel fields into this so the service stays decoupled from the screen.
-class ReminderLesson {
-  final int id;
-  final DateTime start;
-  final DateTime end;
-  final String subject;
-  final String lessonNumber;
-  final String? room;
-  final String? teacher;
-  const ReminderLesson({
-    required this.id,
-    required this.start,
-    required this.end,
-    required this.subject,
-    required this.lessonNumber,
-    this.room,
-    this.teacher,
-  });
 }

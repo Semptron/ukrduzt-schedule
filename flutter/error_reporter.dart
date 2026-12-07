@@ -4,13 +4,12 @@
 // DESIGN
 // - In release builds with `--dart-define=SENTRY_DSN=...`, init() wires up
 //   the Sentry Flutter SDK: it captures uncaught framework errors, native
-//   crashes, and any reportException()/reportError() calls. The DSN stays
-//   out of the binary when not defined (dev, CI), so the SDK initialises in
-//   a disabled state and there is no network traffic.
+//   crashes, and any reportException() calls. The DSN stays out of the
+//   binary when not defined (dev, CI), so the SDK initialises in a disabled
+//   state and there is no network traffic.
 // - When the DSN is absent, init() records the disabled state and every
-//   reportException()/reportError() is a no-op. This keeps unit tests
-//   (which run without a DSN) silent and lets local dev work without a
-//   Sentry account.
+//   reportException() is a no-op. This keeps unit tests (which run without a
+//   DSN) silent and lets local dev work without a Sentry account.
 // - sentry_flutter is a normal pub dependency (see flutter/pubspec.yaml).
 //   In tests, the SDK initialises but with no DSN it does nothing; the
 //   existing top-level helper tests in schedule_screen_test.dart never
@@ -61,17 +60,6 @@ Future<void> reportException(
   await Sentry.captureException(
     exception,
     stackTrace: stackTrace,
-    hint: hints != null ? Hint.withMap(hints) : null,
-  );
-}
-
-/// Capture an error message (string, not an exception). Use for "soft"
-/// failures where there is no throwable but we still want a breadcrumb in
-/// production (e.g. a non-fatal parse skip).
-Future<void> reportError(String message, {Map<String, dynamic>? hints}) async {
-  if (!_enabled) return;
-  await Sentry.captureMessage(
-    message,
     hint: hints != null ? Hint.withMap(hints) : null,
   );
 }
