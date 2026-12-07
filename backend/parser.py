@@ -831,7 +831,6 @@ def parse_schedule_pdf_detailed(source, filename: str | None = None) -> dict:
     results = []
     warnings = []
     fallback_year = _extract_year_from_filename(name_hint)
-    total_text_chars = 0
 
     with pdfplumber.open(pdf_source) as pdf:
         for page in pdf.pages:
@@ -840,10 +839,6 @@ def parse_schedule_pdf_detailed(source, filename: str | None = None) -> dict:
                 years = re.findall(r"\b(202[4-9]|203\d)\b", page_txt)
                 if years:
                     fallback_year = years[-1]
-
-            # Count extractable characters to diagnose image-only/scanned PDFs
-            # later (a scan has no text layer → page.chars is empty).
-            total_text_chars += len(page.chars)
 
             tables = page.find_tables() or []
             if not tables:
@@ -886,40 +881,6 @@ def parse_schedule_pdf_detailed(source, filename: str | None = None) -> dict:
         return (y, m, d, it.group, it.lesson_number)
 
     deduped.sort(key=_sort_key)
-
-    if not deduped:
-        # Diagnose WHY nothing was recognized so the curator isn't left
-        # guessing. A scanned/image PDF has no text layer (≈0 chars); a text
-        # PDF with no recognized tables/lessons is a non-standard layout.
-        if total_text_chars < 50:
-            warnings.append(
-                ParseWarning(
-                    date=None,
-                    lesson_number=None,
-                    group=None,
-                    reason=(
-                        "У PDF немає текстового шару — це, ймовірно, скан або "
-                        "зображення. Пари не розпізнано; потрібен OCR або "
-                        "текстовий PDF-розклад."
-                    ),
-                    raw="",
-                )
-            )
-        else:
-            warnings.append(
-                ParseWarning(
-                    date=None,
-                    lesson_number=None,
-                    group=None,
-                    reason=(
-                        f"Текст знайдено ({total_text_chars} символів), але "
-                        "таблиць і пар не розпізнано — нестандартний формат. "
-                        "Перевірте, що це PDF-розклад УкрДУЗТ, а не графік "
-                        "навчального процесу."
-                    ),
-                    raw="",
-                )
-            )
 
     return {
         "lessons": [asdict(r) for r in deduped],
