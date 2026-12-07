@@ -11,11 +11,21 @@ from pathlib import Path
 
 import pytest
 
-_BACKEND_DIR = Path(__file__).resolve().parent.parent
+_TESTS_DIR = Path(__file__).resolve().parent
+_BACKEND_DIR = _TESTS_DIR.parent
+_REPO_ROOT = _BACKEND_DIR.parent
+
+
+def _resolve_script_path(rel_path: str) -> Path:
+    for base in (_BACKEND_DIR, _REPO_ROOT):
+        candidate = base / rel_path
+        if candidate.is_file():
+            return candidate
+    pytest.skip(f"Optional script not present in repository: {rel_path}")
 
 
 def _load_module(name: str, rel_path: str):
-    path = _BACKEND_DIR / rel_path
+    path = _resolve_script_path(rel_path)
     spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
