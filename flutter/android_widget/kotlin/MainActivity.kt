@@ -10,11 +10,6 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
-/**
- * MainActivity wires the `ua.edu.kart.schedule/widget` MethodChannel to the
- * AppWidgetProvider so the Flutter side can push the selected group to the
- * home-screen widget and ask it to redraw.
- */
 class MainActivity : FlutterActivity() {
 
     private companion object {
