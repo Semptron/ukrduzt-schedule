@@ -42,12 +42,6 @@ const Color _kGold = Color(0xFFD4AF37);
 // читає кеш при старті та офлайн. **Тримати синхронно.**
 const String _kScheduleCacheKeyPrefix = 'ukrduzt_schedule_cache_';
 
-String _hhMm(DateTime dt) {
-  final h = dt.hour.toString().padLeft(2, '0');
-  final m = dt.minute.toString().padLeft(2, '0');
-  return '$h:$m';
-}
-
 String _formatDdMmYyyy(DateTime dt) {
   final d = dt.day.toString().padLeft(2, '0');
   final m = dt.month.toString().padLeft(2, '0');
