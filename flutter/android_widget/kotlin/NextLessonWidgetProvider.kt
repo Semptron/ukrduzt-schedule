@@ -180,6 +180,10 @@ class WidgetFetchWorker(
             if (conn.responseCode == HttpURLConnection.HTTP_NOT_FOUND) {
                 prefs.edit()
                     .putBoolean(NextLessonWidgetProvider.KEY_HAS_LESSON, false)
+                    .remove(NextLessonWidgetProvider.KEY_PAYLOAD_SUBJECT)
+                    .remove(NextLessonWidgetProvider.KEY_PAYLOAD_TIME)
+                    .remove(NextLessonWidgetProvider.KEY_PAYLOAD_ROOM)
+                    .remove(NextLessonWidgetProvider.KEY_PAYLOAD_STARTS_IN)
                     .apply()
                 NextLessonWidgetProvider.refreshAll(ctx)
                 return@withContext Result.success()
