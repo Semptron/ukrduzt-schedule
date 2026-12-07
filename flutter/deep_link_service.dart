@@ -51,7 +51,19 @@ class DeepLinkService {
       final initial = await appLinks.getInitialLinkString();
       _handle(initial);
       // Warm taps: a link tapped while the app was already running.
-      _linkSub = appLinks.stringLinkStream.listen(_handle);
+      _linkSub = appLinks.stringLinkStream.listen(
+        _handle,
+        onError: (Object error, StackTrace stackTrace) {
+          debugPrint('Deep-link stream failed: $error');
+          unawaited(
+            reportException(
+              error,
+              stackTrace: stackTrace,
+              hints: {'where': 'deepLinkStream'},
+            ),
+          );
+        },
+      );
     } catch (error, stackTrace) {
       debugPrint('Deep-link initialization failed: $error');
       await reportException(

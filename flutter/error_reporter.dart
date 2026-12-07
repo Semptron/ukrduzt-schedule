@@ -89,7 +89,7 @@ Future<void> reportError(String message, {Map<String, dynamic>? hints}) async {
 }
 
 /// Hook Flutter's own error sink so framework-level widget build failures
-/// are reported too. Call once after initErrorReporting(). Preserves the
+/// are reported too. Call once during startup. Preserves the
 /// previous handler (FlutterError.presentError) so the red error screen
 /// still shows in debug.
 void bindFlutterErrorSink() {
