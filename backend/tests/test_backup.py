@@ -118,6 +118,30 @@ def test_backup_uploads_snapshot(monkeypatch):
     assert row is not None and row[0] == "Фізика"
 
 
+def test_backup_removes_temporary_snapshot_after_upload_failure(monkeypatch):
+    _fresh_db(monkeypatch)
+    _seed_one_lesson()
+    _enable_backup(monkeypatch)
+    created_paths = []
+    real_mkstemp = backup.tempfile.mkstemp
+
+    def track_mkstemp(*args, **kwargs):
+        descriptor, path = real_mkstemp(*args, **kwargs)
+        created_paths.append(pathlib.Path(path))
+        return descriptor, path
+
+    class _FailingClient:
+        def upload_file(self, *_args):
+            raise OSError("upload unavailable")
+
+    monkeypatch.setattr(backup.tempfile, "mkstemp", track_mkstemp)
+    monkeypatch.setattr(backup, "_client", lambda: _FailingClient())
+
+    assert backup.backup_database(reason="sync") is None
+    assert len(created_paths) == 1
+    assert not created_paths[0].exists()
+
+
 def test_restore_pulls_latest_when_local_empty(monkeypatch):
     """On a fresh container (empty local DB), restore_if_empty downloads the
     newest backup and the lesson it held becomes queryable locally."""
@@ -148,6 +172,23 @@ def test_restore_skips_when_local_has_data(monkeypatch):
     # Local still has the lesson → restore should refuse and return False.
     assert backup.restore_if_empty() is False
     assert fake.store  # bucket untouched by the restore attempt
+
+
+def test_restore_rejects_corrupt_snapshot_without_replacing_database(monkeypatch):
+    _fresh_db(monkeypatch)
+    fake = _enable_backup(monkeypatch)
+    fake.store["schedule-backups/corrupt.db"] = b"not a sqlite database"
+
+    assert backup.restore_if_empty() is False
+    with database.get_connection() as conn:
+        tables = {
+            row["name"]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+    assert "lessons" in tables
+    assert "manual_files" in tables
 
 
 def test_prune_keeps_only_recent(monkeypatch):

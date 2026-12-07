@@ -6,8 +6,11 @@ client, and we feed it a fake response via httpx.MockTransport.
 
 from __future__ import annotations
 
+import io
+
 import httpx
 
+import backup
 import scraper
 
 
@@ -116,6 +119,16 @@ def test_process_one_file_parses_cyrillic_named_pdf_in_memory(monkeypatch):
     transport = httpx.MockTransport(serve)
     client = httpx.Client(transport=transport, follow_redirects=True)
     monkeypatch.setattr(scraper, "get_file_hash", lambda url: None)
+    parsed_sources = []
+
+    def parse_pdf(source):
+        parsed_sources.append(source)
+        return {
+            "lessons": [{"group": "101-LLG-326", "subject": "Mathematics"}],
+            "warnings": [],
+        }
+
+    monkeypatch.setattr(scraper, "parse_schedule_pdf_detailed", parse_pdf)
 
     url_a = "https://kart.edu.ua/wp-content/uploads/2026/10/Розклад-2-курс_3-сем.pdf"
     url_b = "https://kart.edu.ua/wp-content/uploads/2026/10/Розклад-210-SL-D26-_І-семестр.pdf"
@@ -134,6 +147,10 @@ def test_process_one_file_parses_cyrillic_named_pdf_in_memory(monkeypatch):
     # Same content → same hash (sanity), but distinct URLs were processed.
     assert res_a.url == url_a
     assert res_b.url == url_b
+    assert len(parsed_sources) == 2
+    assert all(isinstance(source, io.BytesIO) for source in parsed_sources)
+    assert all(source.getvalue() == _MINIMAL_PDF for source in parsed_sources)
+    assert parsed_sources[0] is not parsed_sources[1]
 
 
 def test_process_one_file_skips_non_pdf_bytes(monkeypatch):
@@ -151,6 +168,35 @@ def test_process_one_file_skips_non_pdf_bytes(monkeypatch):
     assert res.error is None
     assert res.skipped is True
     assert res.lessons is None
+
+
+def test_run_sync_preserves_existing_data_when_parse_is_empty(monkeypatch):
+    url = "https://kart.edu.ua/empty-schedule.pdf"
+    transport = httpx.MockTransport(
+        lambda req: httpx.Response(200, content=_MINIMAL_PDF)
+    )
+    client = httpx.Client(transport=transport, follow_redirects=True)
+    monkeypatch.setattr(scraper.httpx, "Client", lambda *_args, **_kwargs: client)
+    monkeypatch.setattr(scraper, "fetch_schedule_links", lambda **_kwargs: [url])
+    monkeypatch.setattr(scraper, "get_file_hash", lambda url: None)
+    monkeypatch.setattr(
+        scraper,
+        "parse_schedule_pdf_detailed",
+        lambda *_args, **_kwargs: {"lessons": [], "warnings": []},
+    )
+    writes = []
+    monkeypatch.setattr(
+        scraper,
+        "replace_source_lessons",
+        lambda *args, **kwargs: writes.append((args, kwargs)),
+    )
+    monkeypatch.setattr(backup, "backup_database", lambda **_kwargs: None)
+
+    stats = scraper.run_sync()
+
+    assert stats["failed_files"] == 1
+    assert stats["updated_files"] == 0
+    assert writes == []
 
 
 def test_process_one_file_skips_unchanged_file(monkeypatch):

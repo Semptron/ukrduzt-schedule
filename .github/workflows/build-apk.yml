@@ -39,8 +39,6 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-            ukrduzt_app/.dart_tool
-            ukrduzt_app/build
           key: ${{ runner.os }}-gradle-pub-v11-${{ hashFiles('.github/workflows/build-apk.yml', 'flutter/**', '**/pubspec.yaml') }}
           restore-keys: |
             ${{ runner.os }}-gradle-pub-v11-

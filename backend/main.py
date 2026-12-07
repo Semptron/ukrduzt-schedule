@@ -116,6 +116,9 @@ _initial_sync_done = False
 _last_sync_stats: dict[str, Any] | None = None
 _last_sync_error: str | None = None
 
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+ALLOWED_UPLOAD_EXTS = {".pdf"}
+
 
 def _normalize_query_text(value: str | None) -> str | None:
     if not value:
@@ -472,6 +475,31 @@ def get_schedule(
     return {"items": items}
 
 
+async def _read_pdf_upload(file: UploadFile) -> bytes:
+    """Read and validate a PDF while keeping memory use bounded."""
+    try:
+        raw = await file.read(MAX_UPLOAD_BYTES + 1)
+    finally:
+        await file.close()
+
+    if not raw:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Файл порожній",
+        )
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Файл занадто великий (макс. {MAX_UPLOAD_BYTES // (1024*1024)} МБ)",
+        )
+    if not raw[:8].startswith(b"%PDF-"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Файл не є коректним PDF (відсутній заголовок %PDF-)",
+        )
+    return raw
+
+
 @app.post("/api/v1/parse-pdf")
 @limiter.limit("30/minute")
 async def parse_pdf_for_self(
@@ -507,24 +535,7 @@ async def parse_pdf_for_self(
             detail="Підтримуються лише PDF-файли (.pdf)",
         )
 
-    raw = await file.read()
-    if not raw:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Файл порожній",
-        )
-    if len(raw) > MAX_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"Файл занадто великий (макс. {MAX_UPLOAD_BYTES // (1024*1024)} МБ)",
-        )
-    # Відкинути все, що не пахне PDF, навіть із розширенням .pdf —
-    # перейменований .exe чи .png впаде в pdfplumber з незрозумілою помилкою.
-    if not raw[:8].startswith(b"%PDF-"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Файл не є коректним PDF (відсутній заголовок %PDF-)",
-        )
+    raw = await _read_pdf_upload(file)
 
     # --- розбір у пам'яті, без запису на диск і в базу ---------------------
     try:
@@ -809,12 +820,6 @@ def trigger_sync(
 # (date, group, lesson_number) in query_lessons. The endpoints reuse the
 # SYNC_TOKEN gate so a random visitor can't poison the database.
 
-# Hard cap on upload size — schedule PDFs are well under this, and the cap
-# stops a malicious upload from OOMing the parser.
-MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MB
-ALLOWED_UPLOAD_EXTS = {".pdf"}
-
-
 def _require_sync_token(token: str | None) -> None:
     """Reject the request if SYNC_TOKEN is set and the provided token is wrong.
 
@@ -865,24 +870,7 @@ async def upload_manual_schedule(
             detail="Підтримуються лише PDF-файли (.pdf)",
         )
 
-    raw = await file.read()
-    if not raw:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Файл порожній",
-        )
-    if len(raw) > MAX_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"Файл занадто великий (макс. {MAX_UPLOAD_BYTES // (1024*1024)} МБ)",
-        )
-    # Reject anything that doesn't smell like a PDF, even with a .pdf name —
-    # a renamed .exe or .png would crash pdfplumber with a confusing error.
-    if not raw[:8].startswith(b"%PDF-"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Файл не є коректним PDF (відсутній заголовок %PDF-)",
-        )
+    raw = await _read_pdf_upload(file)
 
     # --- parse in memory --------------------------------------------------
     try:

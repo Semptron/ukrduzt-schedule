@@ -77,6 +77,9 @@ class DeepLinkService {
   void _handle(String? raw) {
     final parsed = raw == null ? null : parseDeepLink(raw);
     if (parsed != null && parsed.target == DeepLinkTarget.group) {
+      if (pendingGroup.value == parsed.value) {
+        pendingGroup.value = null;
+      }
       pendingGroup.value = parsed.value;
     }
   }
