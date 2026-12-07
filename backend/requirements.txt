@@ -1,7 +1,7 @@
 # Pinned with upper bounds: FastAPI/Starlette occasionally break across
 # minor releases, and a free-floating >= would let CI silently break on us.
-fastapi>=0.115.0,<0.120
-uvicorn[standard]>=0.34.0,<0.35
+fastapi>=0.165.1,<0.166
+uvicorn[standard]>=0.55.0,<0.56
 # python-multipart is required by FastAPI's UploadFile / Form handling
 # (used by the manual schedule upload endpoint).
 python-multipart>=0.0.20,<0.1
