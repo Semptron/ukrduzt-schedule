@@ -481,6 +481,8 @@ class _ScheduleScreenState extends State<ScheduleScreen>
   bool _offlineBanner = false;
   String? _error;
   Timer? _ticker;
+  Timer? _scheduleRetryTimer;
+  Completer<void>? _scheduleRetryCompleter;
   int _scheduleRequestId = 0;
 
   @override
@@ -510,6 +512,27 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     });
   }
 
+  Future<void> _waitForScheduleRetry(Duration delay) {
+    final completer = Completer<void>();
+    _scheduleRetryCompleter = completer;
+    _scheduleRetryTimer = Timer(delay, () {
+      _scheduleRetryTimer = null;
+      _scheduleRetryCompleter = null;
+      completer.complete();
+    });
+    return completer.future;
+  }
+
+  void _cancelScheduleRetry() {
+    _scheduleRetryTimer?.cancel();
+    _scheduleRetryTimer = null;
+    final completer = _scheduleRetryCompleter;
+    _scheduleRetryCompleter = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete();
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
@@ -527,6 +550,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     widget.deepLinkGroup?.removeListener(_onDeepLinkGroupChanged);
     WidgetsBinding.instance.removeObserver(this);
     _ticker?.cancel();
+    _cancelScheduleRetry();
     super.dispose();
   }
 
@@ -1063,6 +1087,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     bool showSpinnerIfEmpty = true,
   }) async {
     final reqId = ++_scheduleRequestId;
+    _cancelScheduleRetry();
     final targetGroup = _selectedGroup;
     final sp = prefs ?? await SharedPreferences.getInstance();
     final cached = _readCachedLessons(sp, targetGroup);
@@ -1082,7 +1107,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
 
     for (var attempt = 0; attempt < retryDelays.length; attempt++) {
       if (retryDelays[attempt] > Duration.zero) {
-        await Future.delayed(retryDelays[attempt]);
+        await _waitForScheduleRetry(retryDelays[attempt]);
       }
       if (!mounted || reqId != _scheduleRequestId) return;
 
