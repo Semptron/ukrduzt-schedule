@@ -884,7 +884,9 @@ rate-limit 120/min (виділено від /schedule, бо widget поллит�
 згенерований Flutter-проєкт, перезаписує `MainActivity.kt`, патчить
 `AndroidManifest.xml` (реєстрація `<receiver>` + metadata), додає
 `kotlin-android` плагін і `androidx.work:work-runtime-ktx:2.9.1` до
-`build.gradle`. Ідемпотентний.
+`build.gradle` або `build.gradle.kts`; кроки конфігурації APK підтримують обидва
+Gradle DSL, згенеровані Flutter. Android-застосунок і Flutter задають назву
+`УкрДУЗТ Розклад`. Ідемпотентний.
 
 Тести: `tests/test_widget_endpoint.py` — 12 тестів (порожній список,
 today upcoming, skip started, chronological next, starts_in хв/год/дн,

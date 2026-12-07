@@ -70,6 +70,57 @@ jobs:
           EOF
           ls -la ukrduzt_app/test/ ukrduzt_app/lib/
 
+      - name: Set Android app name
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          app_name = "УкрДУЗТ Розклад"
+          android_dir = Path("ukrduzt_app/android/app/src/main")
+          manifest = android_dir / "AndroidManifest.xml"
+          text = manifest.read_text(encoding="utf-8")
+          text, replacements = re.subn(
+              r'android:label\s*=\s*"[^"]*"',
+              'android:label="@string/app_name"',
+              text,
+              count=1,
+          )
+          if replacements != 1:
+              raise RuntimeError("AndroidManifest.xml has no android:label attribute")
+          manifest.write_text(text, encoding="utf-8")
+
+          values_dir = android_dir / "res/values"
+          values_dir.mkdir(parents=True, exist_ok=True)
+          strings = values_dir / "strings.xml"
+          if strings.exists():
+              text = strings.read_text(encoding="utf-8")
+              pattern = r'(<string\b(?=[^>]*\bname=["\']app_name["\'])[^>]*>).*?(</string>)'
+              text, replacements = re.subn(
+                  pattern,
+                  rf"\1{app_name}\2",
+                  text,
+                  count=1,
+                  flags=re.DOTALL,
+              )
+              if replacements == 0:
+                  if "</resources>" not in text:
+                      raise RuntimeError("strings.xml has no </resources> element")
+                  text = text.replace(
+                      "</resources>",
+                      f'    <string name="app_name">{app_name}</string>\n</resources>',
+                      1,
+                  )
+          else:
+              text = (
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<resources>\n'
+                  f'    <string name="app_name">{app_name}</string>\n'
+                  '</resources>\n'
+              )
+          strings.write_text(text, encoding="utf-8")
+          PY
+
       - name: Configure pubspec.yaml
         run: |
           python3 - <<'PY'
@@ -212,7 +263,7 @@ jobs:
               manifest.write_text(text, encoding="utf-8")
           PY
 
-      - name: Configure Android SDK 35, namespace, and WorkManager in app/build.gradle
+      - name: Configure Android SDK 35, namespace, and WorkManager in app Gradle file
         run: |
           python3 - <<'PY'
           import re
@@ -220,46 +271,68 @@ jobs:
 
           android_dir = Path("ukrduzt_app/android")
           app_gradle = android_dir / "app/build.gradle"
+          app_gradle_kts = android_dir / "app/build.gradle.kts"
+          use_kotlin_dsl = app_gradle_kts.exists()
+          app_gradle = app_gradle_kts if use_kotlin_dsl else app_gradle
+          if not app_gradle.exists():
+              raise FileNotFoundError("Android app Gradle file not found")
           gradle = app_gradle.read_text(encoding="utf-8")
 
-          # 1. Force compileSdk and targetSdk to 35 across all assignment/property styles
-          gradle = re.sub(r"(\bcompileSdk\s*=\s*)[^\r\n]+", r"\g<1>35", gradle)
-          gradle = re.sub(r"(\bcompileSdkVersion\s+)[^\r\n]+", r"\g<1>35", gradle)
-          gradle = re.sub(r"(\btargetSdk\s*=\s*)[^\r\n]+", r"\g<1>35", gradle)
-          gradle = re.sub(r"(\btargetSdkVersion\s+)[^\r\n]+", r"\g<1>35", gradle)
-
-          # 2. Ensure namespace is ua.edu.kart.schedule inside android { ... }
-          if re.search(r'\bnamespace\s*[=\s]+["\'][^"\']+["\']', gradle):
+          if use_kotlin_dsl:
+              gradle = re.sub(r"(?m)^(\s*compileSdk\s*=\s*).+$", r"\g<1>35", gradle)
+              gradle = re.sub(r"(?m)^(\s*targetSdk\s*=\s*).+$", r"\g<1>35", gradle)
               gradle = re.sub(
-                  r'\bnamespace\s*[=\s]+["\'][^"\']+["\']',
-                  'namespace "ua.edu.kart.schedule"',
+                  r'(?m)^(\s*namespace\s*=\s*).+$',
+                  r'\g<1>"ua.edu.kart.schedule"',
                   gradle,
                   count=1,
               )
-          else:
-              gradle = re.sub(
-                  r"(android\s*\{)",
-                  r'\1\n    namespace "ua.edu.kart.schedule"',
-                  gradle,
-                  count=1,
-              )
-
-          # 3. Ensure androidx.work:work-runtime-ktx is present
-          work_dep = "    implementation 'androidx.work:work-runtime-ktx:2.9.1'"
-          if "work-runtime-ktx" not in gradle:
-              if re.search(r"dependencies\s*\{", gradle):
+              if not re.search(r"(?m)^\s*namespace\s*=", gradle):
                   gradle = re.sub(
-                      r"(dependencies\s*\{)",
-                      r"\1\n" + work_dep,
+                      r"(android\s*\{)",
+                      r'\1\n    namespace = "ua.edu.kart.schedule"',
+                      gradle,
+                      count=1,
+                  )
+
+              work_dep = '    implementation("androidx.work:work-runtime-ktx:2.9.1")'
+              if "work-runtime-ktx" not in gradle:
+                  gradle += "\ndependencies {\n" + work_dep + "\n}\n"
+          else:
+              gradle = re.sub(r"(\bcompileSdk\s*=\s*)[^\r\n]+", r"\g<1>35", gradle)
+              gradle = re.sub(r"(\bcompileSdkVersion\s+)[^\r\n]+", r"\g<1>35", gradle)
+              gradle = re.sub(r"(\btargetSdk\s*=\s*)[^\r\n]+", r"\g<1>35", gradle)
+              gradle = re.sub(r"(\btargetSdkVersion\s+)[^\r\n]+", r"\g<1>35", gradle)
+
+              if re.search(r'\bnamespace\s*[=\s]+["\'][^"\']+["\']', gradle):
+                  gradle = re.sub(
+                      r'\bnamespace\s*[=\s]+["\'][^"\']+["\']',
+                      'namespace "ua.edu.kart.schedule"',
                       gradle,
                       count=1,
                   )
               else:
-                  gradle += "\ndependencies {\n" + work_dep + "\n}\n"
+                  gradle = re.sub(
+                      r"(android\s*\{)",
+                      r'\1\n    namespace "ua.edu.kart.schedule"',
+                      gradle,
+                      count=1,
+                  )
+
+              work_dep = "    implementation 'androidx.work:work-runtime-ktx:2.9.1'"
+              if "work-runtime-ktx" not in gradle:
+                  if re.search(r"dependencies\s*\{", gradle):
+                      gradle = re.sub(
+                          r"(dependencies\s*\{)",
+                          r"\1\n" + work_dep,
+                          gradle,
+                          count=1,
+                      )
+                  else:
+                      gradle += "\ndependencies {\n" + work_dep + "\n}\n"
 
           app_gradle.write_text(gradle, encoding="utf-8")
 
-          # 4. Also align gradle.properties if compileSdk/targetSdk properties exist there
           gradle_props = android_dir / "gradle.properties"
           if gradle_props.exists():
               gptxt = gradle_props.read_text(encoding="utf-8")
@@ -267,9 +340,8 @@ jobs:
               gptxt = re.sub(r"^(\s*android\.targetSdk\s*=\s*)\d+", r"\g<1>35", gptxt, flags=re.M)
               gradle_props.write_text(gptxt, encoding="utf-8")
 
-          # 5. Subprojects fallback for Android SDK 35
           root_gradle = android_dir / "build.gradle"
-          rtext = root_gradle.read_text(encoding="utf-8")
+          root_gradle_kts = android_dir / "build.gradle.kts"
           fallback = '''
           subprojects { sub ->
               sub.plugins.withId("com.android.library") {
@@ -290,15 +362,26 @@ jobs:
               }
           }
           '''.strip()
-          if 'sub.plugins.withId("com.android.library")' not in rtext:
-              marker = 'tasks.register("clean", Delete)'
-              if marker in rtext:
-                  rtext = rtext.replace(marker, fallback + "\n\n" + marker, 1)
-              else:
-                  rtext += "\n" + fallback + "\n"
-              root_gradle.write_text(rtext, encoding="utf-8")
+          if root_gradle.exists():
+              rtext = root_gradle.read_text(encoding="utf-8")
+              if 'sub.plugins.withId("com.android.library")' not in rtext:
+                  marker = 'tasks.register("clean", Delete)'
+                  if marker in rtext:
+                      rtext = rtext.replace(marker, fallback + "\n\n" + marker, 1)
+                  else:
+                      rtext += "\n" + fallback + "\n"
+                  root_gradle.write_text(rtext, encoding="utf-8")
+          elif root_gradle_kts.exists():
+              rtext = root_gradle_kts.read_text(encoding="utf-8")
+              fallback_script = android_dir / "android-sdk-fallback.gradle"
+              if 'apply(from = "android-sdk-fallback.gradle")' not in rtext:
+                  fallback_script.write_text(fallback + "\n", encoding="utf-8")
+                  rtext += '\napply(from = "android-sdk-fallback.gradle")\n'
+                  root_gradle_kts.write_text(rtext, encoding="utf-8")
+          else:
+              raise FileNotFoundError("Android root Gradle file not found")
 
-          print("=== VERIFIED app/build.gradle ===")
+          print(f"=== VERIFIED {app_gradle} ===")
           print(app_gradle.read_text(encoding="utf-8"))
           PY
 
@@ -335,8 +418,11 @@ jobs:
           import re
 
           gradle = Path("ukrduzt_app/android/app/build.gradle")
+          gradle_kts = Path("ukrduzt_app/android/app/build.gradle.kts")
+          use_kotlin_dsl = gradle_kts.exists()
+          gradle = gradle_kts if use_kotlin_dsl else gradle
           if not gradle.exists():
-              raise FileNotFoundError("build.gradle not found")
+              raise FileNotFoundError("Android app Gradle file not found")
 
           text = gradle.read_text(encoding="utf-8")
 
@@ -355,6 +441,70 @@ jobs:
                       if depth == 0:
                           return (start_from + m.start(), open_idx, i)
               return None
+
+          if use_kotlin_dsl:
+              if "import java.util.Properties" not in text:
+                  text = "import java.io.FileInputStream\nimport java.util.Properties\n\n" + text
+
+              if "val keystoreProperties =" not in text:
+                  android_blk = find_block(text, "android")
+                  if android_blk:
+                      props_code = (
+                          'val keystoreProperties = Properties().apply {\n'
+                          '    load(FileInputStream(rootProject.file("key.properties")))\n'
+                          '}\n\n'
+                      )
+                      text = text[:android_blk[0]] + props_code + text[android_blk[0]:]
+
+              release_cfg = (
+                  '        create("release") {\n'
+                  '            keyAlias = keystoreProperties["keyAlias"] as String\n'
+                  '            keyPassword = keystoreProperties["keyPassword"] as String\n'
+                  '            storeFile = file(keystoreProperties["storeFile"] as String)\n'
+                  '            storePassword = keystoreProperties["storePassword"] as String\n'
+                  '        }\n'
+              )
+              android_blk = find_block(text, "android")
+              if android_blk:
+                  _, a_open, a_close = android_blk
+                  sc_blk = find_block(text, "signingConfigs", a_open)
+                  if sc_blk and sc_blk[2] < a_close:
+                      sc_body = text[sc_blk[1] + 1:sc_blk[2]]
+                      if 'create("release")' not in sc_body:
+                          text = text[:sc_blk[2]] + "\n" + release_cfg + text[sc_blk[2]:]
+                  else:
+                      bt_blk = find_block(text, "buildTypes", a_open)
+                      sc_block_full = f"    signingConfigs {{\n{release_cfg}    }}\n\n"
+                      if bt_blk and bt_blk[2] < a_close:
+                          text = text[:bt_blk[0]] + sc_block_full + text[bt_blk[0]:]
+                      else:
+                          text = text[:a_close] + "\n" + sc_block_full + text[a_close:]
+
+              android_blk = find_block(text, "android")
+              if android_blk:
+                  _, a_open, a_close = android_blk
+                  bt_blk = find_block(text, "buildTypes", a_open)
+                  if bt_blk and bt_blk[2] < a_close:
+                      rel_blk = find_block(text, "release", bt_blk[1])
+                      if rel_blk and rel_blk[2] < bt_blk[2]:
+                          rel_body = text[rel_blk[1] + 1:rel_blk[2]]
+                          if "signingConfigs.getByName(\"release\")" not in rel_body:
+                              if re.search(r"\bsigningConfig\s*=", rel_body):
+                                  rel_body = re.sub(
+                                      r"\bsigningConfig\s*=.*",
+                                      'signingConfig = signingConfigs.getByName("release")',
+                                      rel_body,
+                                      count=1,
+                                  )
+                              else:
+                                  rel_body = (
+                                      '\n            signingConfig = signingConfigs.getByName("release")'
+                                      + rel_body
+                                  )
+                              text = text[:rel_blk[1] + 1] + rel_body + text[rel_blk[2]:]
+
+              gradle.write_text(text, encoding="utf-8")
+              raise SystemExit(0)
 
           if "def keystoreProperties =" not in text:
               props_code = (
