@@ -239,13 +239,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   DateTime _lessonStartDt(LessonModel l) {
     final t = kyivToday();
     final min = _hhMmToMinutes(l.timeStart);
-    return DateTime(t.year, t.month, t.day, min ~/ 60, min % 60);
+    // UTC-tagged so the underlying instant matches kyivNow(), which is also a
+    // UTC-tagged DateTime whose value is the Kyiv wallclock (realUtc + offset).
+    // DateTime(...) here would be LOCAL-tagged and compare wrong by the device
+    // offset on any device whose zone ≠ UTC — the "live now" / "next" detection
+    // would drift by the local UTC offset. Mirrors schedule_screen's
+    // _parseLessonDateTime (also UTC-tagged) so both screens agree.
+    return DateTime.utc(t.year, t.month, t.day, min ~/ 60, min % 60);
   }
 
   DateTime _lessonEndDt(LessonModel l) {
     final t = kyivToday();
     final min = _hhMmToMinutes(l.timeEnd);
-    return DateTime(t.year, t.month, t.day, min ~/ 60, min % 60);
+    return DateTime.utc(t.year, t.month, t.day, min ~/ 60, min % 60);
   }
 
   /// Поточна (йдеться) або найближча наступна пара сьогодні. null, якщо усі
