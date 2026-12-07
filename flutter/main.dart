@@ -123,25 +123,70 @@ class _MainShell extends StatefulWidget {
 
 class _MainShellState extends State<_MainShell> {
   int _index = 0;
+  final Set<int> _visitedTabs = {0};
+
+  @override
+  void initState() {
+    super.initState();
+    final pendingGroup = DeepLinkService.instance.pendingGroup.value;
+    if (pendingGroup != null && pendingGroup.trim().isNotEmpty) {
+      _index = 1;
+      _visitedTabs.add(1);
+    }
+    DeepLinkService.instance.pendingGroup.addListener(_handleDeepLink);
+  }
+
+  void _handleDeepLink() {
+    final group = DeepLinkService.instance.pendingGroup.value?.trim();
+    if (!mounted || group == null || group.isEmpty) return;
+    setState(() {
+      _index = 1;
+      _visitedTabs.add(1);
+    });
+  }
+
+  void _selectTab(int index) {
+    setState(() {
+      _index = index;
+      _visitedTabs.add(index);
+    });
+  }
+
+  @override
+  void dispose() {
+    DeepLinkService.instance.pendingGroup.removeListener(_handleDeepLink);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final pages = [
-      HomeScreen(
-        apiBaseUrl: widget.apiBaseUrl,
-        // Перемкнути шелл на вкладку «Розклад» (індекс 1 після Головної).
-        onOpenSchedule: () => setState(() => _index = 1),
-      ),
-      ScheduleScreen(
-        apiBaseUrl: widget.apiBaseUrl,
-        initialGroup: kInitialGroup,
-        deepLinkGroup: DeepLinkService.instance.pendingGroup,
-      ),
-      TeacherSearchScreen(
-        apiBaseUrl: widget.apiBaseUrl,
-        isActive: _index == 2,
-      ),
-      ManualUploadScreen(apiBaseUrl: widget.apiBaseUrl),
+    final pages = <Widget>[
+      if (_visitedTabs.contains(0))
+        HomeScreen(
+          apiBaseUrl: widget.apiBaseUrl,
+          onOpenSchedule: () => _selectTab(1),
+        )
+      else
+        const SizedBox.shrink(),
+      if (_visitedTabs.contains(1))
+        ScheduleScreen(
+          apiBaseUrl: widget.apiBaseUrl,
+          initialGroup: kInitialGroup,
+          deepLinkGroup: DeepLinkService.instance.pendingGroup,
+        )
+      else
+        const SizedBox.shrink(),
+      if (_visitedTabs.contains(2))
+        TeacherSearchScreen(
+          apiBaseUrl: widget.apiBaseUrl,
+          isActive: _index == 2,
+        )
+      else
+        const SizedBox.shrink(),
+      if (_visitedTabs.contains(3))
+        ManualUploadScreen(apiBaseUrl: widget.apiBaseUrl)
+      else
+        const SizedBox.shrink(),
     ];
 
     return Scaffold(
@@ -150,7 +195,7 @@ class _MainShellState extends State<_MainShell> {
         backgroundColor: const Color(0xFF131826),
         indicatorColor: const Color(0xFF2E2818),
         selectedIndex: _index,
-        onDestinationSelected: (idx) => setState(() => _index = idx),
+        onDestinationSelected: _selectTab,
         destinations: const [
           NavigationDestination(
             icon: Icon(Icons.home_outlined),

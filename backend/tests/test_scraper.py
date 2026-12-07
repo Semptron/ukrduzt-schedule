@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import httpx
 
+import backup
 import scraper
 
 
@@ -151,6 +152,35 @@ def test_process_one_file_skips_non_pdf_bytes(monkeypatch):
     assert res.error is None
     assert res.skipped is True
     assert res.lessons is None
+
+
+def test_run_sync_preserves_existing_data_when_parse_is_empty(monkeypatch):
+    url = "https://kart.edu.ua/empty-schedule.pdf"
+    transport = httpx.MockTransport(
+        lambda req: httpx.Response(200, content=_MINIMAL_PDF)
+    )
+    client = httpx.Client(transport=transport, follow_redirects=True)
+    monkeypatch.setattr(scraper.httpx, "Client", lambda *_args, **_kwargs: client)
+    monkeypatch.setattr(scraper, "fetch_schedule_links", lambda **_kwargs: [url])
+    monkeypatch.setattr(scraper, "get_file_hash", lambda url: None)
+    monkeypatch.setattr(
+        scraper,
+        "parse_schedule_pdf_detailed",
+        lambda *_args, **_kwargs: {"lessons": [], "warnings": []},
+    )
+    writes = []
+    monkeypatch.setattr(
+        scraper,
+        "replace_source_lessons",
+        lambda *args, **kwargs: writes.append((args, kwargs)),
+    )
+    monkeypatch.setattr(backup, "backup_database", lambda **_kwargs: None)
+
+    stats = scraper.run_sync()
+
+    assert stats["failed_files"] == 1
+    assert stats["updated_files"] == 0
+    assert writes == []
 
 
 def test_process_one_file_skips_unchanged_file(monkeypatch):

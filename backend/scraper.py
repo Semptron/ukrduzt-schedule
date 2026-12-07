@@ -166,9 +166,12 @@ def _process_one_file(
         lessons = sanitize_lessons(bundle.get("lessons") or [])
         warnings = bundle.get("warnings") or []
         if not lessons:
-            logger.info("No lessons in %s — skip", raw_name)
+            message = f"No lessons parsed from {raw_name}; preserving stored data"
+            logger.warning(message)
             return _ParseResult(
-                url=url, file_hash=file_hash, lessons=[], warnings_count=0
+                url=url,
+                file_hash=file_hash,
+                error=message,
             )
         return _ParseResult(
             url=url,

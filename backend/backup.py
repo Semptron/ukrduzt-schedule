@@ -33,8 +33,9 @@ import os
 import shutil
 import sqlite3
 import tempfile
-from pathlib import Path
+from contextlib import closing
 from datetime import datetime, timezone
+from pathlib import Path
 
 import database
 
@@ -79,23 +80,48 @@ def _client():
     )
 
 
+def _new_temp_db_path() -> Path:
+    """Create a temporary database path without leaking mkstemp's descriptor."""
+    descriptor, path = tempfile.mkstemp(suffix=".db")
+    os.close(descriptor)
+    return Path(path)
+
+
 def _snapshot_local_db() -> Path:
     """Produce a consistent byte-copy of the live DB at DB_PATH using the
     online backup API. Returns the temp file path; caller deletes it."""
     src = database.DB_PATH
-    tmp = Path(tempfile.mkstemp(suffix=".db")[1])
-    # If the DB doesn't exist yet (first ever boot), there's nothing to
-    # back up — return an empty file so the upload is a valid (empty) SQLite
-    # file. The next sync will produce a real one.
-    if not src.exists():
-        # An empty file is a valid SQLite database (zero tables); init_db()
-        # on the restore side will create the schema.
-        sqlite3.connect(tmp).close()
+    tmp = _new_temp_db_path()
+    try:
+        # If the DB does not exist yet, create an empty SQLite file. The next
+        # sync will produce a real snapshot.
+        if not src.exists():
+            with closing(sqlite3.connect(str(tmp))):
+                pass
+            return tmp
+        with closing(sqlite3.connect(str(src))) as src_conn:
+            with closing(sqlite3.connect(str(tmp))) as dst_conn:
+                src_conn.backup(dst_conn)
         return tmp
-    with sqlite3.connect(str(src)) as src_conn:
-        with sqlite3.connect(str(tmp)) as dst_conn:
-            src_conn.backup(dst_conn)
-    return tmp
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _validate_snapshot(path: Path) -> None:
+    """Reject corrupt or incomplete backups before replacing the live DB."""
+    with closing(sqlite3.connect(str(path))) as conn:
+        integrity = conn.execute("PRAGMA integrity_check").fetchone()
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+    if integrity is None or integrity[0] != "ok":
+        raise sqlite3.DatabaseError("Backup integrity check failed")
+    if not {"lessons", "manual_files"}.issubset(tables):
+        raise sqlite3.DatabaseError("Backup is missing required schedule tables")
 
 
 def backup_database(reason: str = "sync") -> str | None:
@@ -107,6 +133,7 @@ def backup_database(reason: str = "sync") -> str | None:
     """
     if not is_enabled():
         return None
+    tmp: Path | None = None
     try:
         tmp = _snapshot_local_db()
         ts = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -115,11 +142,16 @@ def backup_database(reason: str = "sync") -> str | None:
         client.upload_file(str(tmp), _S3_BUCKET, key)
         logger.info("Backup uploaded: s3://%s/%s", _S3_BUCKET, key)
         _prune_old(client)
-        Path(tmp).unlink(missing_ok=True)
         return key
     except Exception as exc:  # broad — never break the sync path
         logger.warning("Backup failed (continuing): %s", exc)
         return None
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Temporary backup cleanup failed: %s", exc)
 
 
 def _prune_old(client) -> None:
@@ -159,6 +191,7 @@ def restore_if_empty() -> bool:
     """
     if not is_enabled():
         return False
+    tmp: Path | None = None
     try:
         # Only restore when the local DB is empty of lessons. After a
         # graceful restart the file is intact and we'd just waste bandwidth.
@@ -172,8 +205,9 @@ def restore_if_empty() -> bool:
         if key is None:
             logger.info("Backup bucket empty; starting fresh")
             return False
-        tmp = Path(tempfile.mkstemp(suffix=".db")[1])
+        tmp = _new_temp_db_path()
         client.download_file(_S3_BUCKET, key, str(tmp))
+        _validate_snapshot(tmp)
         target = database.DB_PATH
         target.parent.mkdir(parents=True, exist_ok=True)
         # Replace the local file. WAL sidecars (if any) are stale after the
@@ -189,3 +223,9 @@ def restore_if_empty() -> bool:
     except Exception as exc:  # broad — startup must not crash on backup
         logger.warning("Restore failed (starting with empty DB): %s", exc)
         return False
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Temporary restore cleanup failed: %s", exc)

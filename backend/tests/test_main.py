@@ -10,10 +10,12 @@ Covers the two biggest concurrency fixes:
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from collections.abc import Iterator
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 import main
@@ -288,6 +290,16 @@ def test_upload_rejects_pdf_named_but_not_pdf(monkeypatch, _isolated_db):
         assert "%PDF" in resp.json()["detail"] or "заголовок" in resp.json()["detail"]
 
 
+def test_upload_rejects_oversized_pdf_before_full_read(monkeypatch, _isolated_db):
+    monkeypatch.setattr(main, "MAX_UPLOAD_BYTES", 4)
+    with _uploads_client(monkeypatch) as client:
+        resp = client.post(
+            "/api/v1/admin/upload",
+            files={"file": ("large.pdf", b"%PDF-", "application/pdf")},
+        )
+    assert resp.status_code == 413
+
+
 def test_upload_requires_token_when_set(monkeypatch, _isolated_db):
     monkeypatch.setattr(main, "SYNC_TOKEN", "secret", raising=False)
     with _uploads_client(monkeypatch) as client:
@@ -376,6 +388,39 @@ def test_parse_pdf_rejects_pdf_named_but_not_pdf(monkeypatch, _isolated_db):
         )
         assert resp.status_code == 400
         assert "%PDF" in resp.json()["detail"] or "заголовок" in resp.json()["detail"]
+
+
+def test_parse_pdf_rejects_oversized_pdf_before_full_read(monkeypatch, _isolated_db):
+    monkeypatch.setattr(main, "MAX_UPLOAD_BYTES", 4)
+    with _uploads_client(monkeypatch) as client:
+        resp = client.post(
+            "/api/v1/parse-pdf",
+            files={"file": ("large.pdf", b"%PDF-", "application/pdf")},
+        )
+    assert resp.status_code == 413
+
+
+def test_pdf_upload_reads_only_limit_plus_one_and_closes(monkeypatch):
+    monkeypatch.setattr(main, "MAX_UPLOAD_BYTES", 4)
+
+    class _TrackingUpload:
+        read_size = None
+        closed = False
+
+        async def read(self, size: int):
+            self.read_size = size
+            return b"%PDF-"
+
+        async def close(self):
+            self.closed = True
+
+    upload = _TrackingUpload()
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(main._read_pdf_upload(upload))
+
+    assert exc_info.value.status_code == 413
+    assert upload.read_size == 5
+    assert upload.closed
 
 
 def test_parse_pdf_returns_items_without_token(monkeypatch, _isolated_db):
