@@ -173,8 +173,9 @@ class WidgetFetchWorker(
             NextLessonWidgetProvider.DEFAULT_API_BASE,
         ) ?: NextLessonWidgetProvider.DEFAULT_API_BASE
         val url = URL("$base/api/v1/widget/${java.net.URLEncoder.encode(group, "UTF-8")}")
+        var conn: HttpURLConnection? = null
         try {
-            val conn = (url.openConnection() as HttpURLConnection).apply {
+            conn = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 10_000
                 readTimeout = 10_000
                 setRequestProperty("User-Agent", "UkrDUZT-Schedule-Widget/1.0 (Android)")
@@ -215,6 +216,10 @@ class WidgetFetchWorker(
         } catch (e: Exception) {
             // Keep cached payload on failure; the next cycle retries.
             Result.retry()
+        } finally {
+            // Release the underlying socket so HTTP keep-alive doesn't leak a
+            // connection slot on every 15-min fetch.
+            conn?.disconnect()
         }
     }
 }
