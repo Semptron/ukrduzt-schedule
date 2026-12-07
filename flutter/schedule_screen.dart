@@ -552,11 +552,19 @@ class _ScheduleScreenState extends State<ScheduleScreen>
   Future<void> _initializeScreen() async {
     final prefs = await SharedPreferences.getInstance();
 
-    final savedGroup = prefs.getString(kSelectedGroupPrefsKey);
-    if (savedGroup != null &&
-        savedGroup.isNotEmpty &&
-        _isValidGroupName(savedGroup)) {
-      _selectedGroup = savedGroup.trim();
+    final linkedGroup = widget.deepLinkGroup?.value?.trim();
+    if (linkedGroup != null && _isValidGroupName(linkedGroup)) {
+      _selectedGroup = linkedGroup;
+      await prefs.setString(kSelectedGroupPrefsKey, linkedGroup);
+    } else {
+      final savedGroup = prefs.getString(kSelectedGroupPrefsKey);
+      if (savedGroup != null &&
+          savedGroup.isNotEmpty &&
+          _isValidGroupName(savedGroup)) {
+        _selectedGroup = savedGroup.trim();
+      } else if (!_isValidGroupName(_selectedGroup)) {
+        _selectedGroup = '';
+      }
     }
     _groupChosen = _selectedGroup.trim().isNotEmpty;
 
@@ -655,6 +663,13 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       });
     }
 
+    if (!_groupChosen) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      await _showGroupPickerSheet(mandatory: true);
+      return;
+    }
+
     // Load cached content before waiting on the network. A slow or unavailable
     // backend must not keep an offline schedule hidden behind the spinner.
     await _refreshHasManual();
@@ -664,12 +679,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     }
 
     await _fetchGroups(prefs);
-    if (!_groupChosen) {
-      if (!mounted) return;
-      setState(() => _loading = false);
-      await _showGroupPickerSheet(mandatory: true);
-      return;
-    }
     await _fetchSchedule(prefs, showSpinnerIfEmpty: cachedLessons.isEmpty);
   }
 

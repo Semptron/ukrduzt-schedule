@@ -18,6 +18,7 @@ void main() {
       return true;
     };
 
+    bindFlutterErrorSink();
     runApp(const UkrduztCorrespondenceApp());
     unawaited(_initializeErrorReporting());
     unawaited(_initializeDeepLinks());
@@ -29,8 +30,6 @@ Future<void> _initializeErrorReporting() async {
     await initErrorReporting();
   } catch (error, stackTrace) {
     _handleUncaughtError(error, stackTrace);
-  } finally {
-    bindFlutterErrorSink();
   }
 }
 
