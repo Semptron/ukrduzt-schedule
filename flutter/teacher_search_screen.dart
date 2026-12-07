@@ -10,6 +10,7 @@ import 'api_config.dart'
         kScheduleTimeout,
         ScheduleSource,
         sourceQueryValue;
+import 'error_reporter.dart';
 import 'lesson_ui_helpers.dart'
     show copyToClipboard, getZoomConfig, launchZoom, looksLikeTeacher, openExternalUrl;
 import 'schedule_screen.dart';
@@ -142,42 +143,67 @@ class _TeacherSearchScreenState extends State<TeacherSearchScreen>
   }
 
   Future<void> _loadLocalZoomAndTeachers() async {
-    final prefs = await SharedPreferences.getInstance();
+    try {
+      final prefs = await SharedPreferences.getInstance();
 
-    // Restore the source toggle (shared with the schedule screen).
-    final savedSource = prefs.getString(kScheduleSourcePrefsKey);
-    if (savedSource != null) {
-      for (final s in ScheduleSource.values) {
-        if (s.name == savedSource) {
-          _source = s;
-          break;
+      // Restore the source toggle (shared with the schedule screen).
+      final savedSource = prefs.getString(kScheduleSourcePrefsKey);
+      if (savedSource != null) {
+        for (final s in ScheduleSource.values) {
+          if (s.name == savedSource) {
+            _source = s;
+            break;
+          }
         }
       }
-    }
 
-    final rawMeetings = prefs.getString(kMeetingsPrefsKey);
-    if (rawMeetings != null && rawMeetings.isNotEmpty) {
-      try {
-        final decoded = jsonDecode(rawMeetings) as Map<String, dynamic>;
-        _zoomConfigs = decoded.map(
-          (k, v) => MapEntry(
-            k,
-            ZoomAccessConfig.fromJson(v as Map<String, dynamic>),
-          ),
-        );
-      } catch (_) {}
+      final rawMeetings = prefs.getString(kMeetingsPrefsKey);
+      if (rawMeetings != null && rawMeetings.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rawMeetings) as Map<String, dynamic>;
+          _zoomConfigs = decoded.map(
+            (k, v) => MapEntry(
+              k,
+              ZoomAccessConfig.fromJson(v as Map<String, dynamic>),
+            ),
+          );
+        } catch (_) {}
+      }
+    } catch (e, st) {
+      debugPrint('_loadLocalZoomAndTeachers failed: $e');
+      await reportException(
+        e,
+        stackTrace: st,
+        hints: {'where': 'loadTeacherSearchCache'},
+      );
+      if (mounted) {
+        setState(() {
+          _loadingTeachers = false;
+          _error = 'Не вдалося завантажити локальні дані викладачів.';
+        });
+      }
+      return;
     }
 
     await _fetchTeachers();
   }
 
   Future<void> _fetchTeachers() async {
-    final prefs = await SharedPreferences.getInstance();
-    final cachedLessons = _collectCachedLessons(prefs);
     final localTeachers = <String>{};
-    for (final lesson in cachedLessons) {
-      final t = (lesson.teacher ?? '').trim();
-      if (t.isNotEmpty) localTeachers.add(t);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final cachedLessons = _collectCachedLessons(prefs);
+      for (final lesson in cachedLessons) {
+        final t = (lesson.teacher ?? '').trim();
+        if (t.isNotEmpty) localTeachers.add(t);
+      }
+    } catch (e, st) {
+      debugPrint('_fetchTeachers local cache failed: $e');
+      await reportException(
+        e,
+        stackTrace: st,
+        hints: {'where': 'loadTeacherScheduleCache'},
+      );
     }
 
     if (mounted) {

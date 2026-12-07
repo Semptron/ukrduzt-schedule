@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_config.dart' show kApiBaseUrl, kHttpHeaders, kMetadataTimeout, kScheduleTimeout;
+import 'error_reporter.dart';
 
 /// SharedPreferences key for the optional X-Sync-Token the user enters to
 /// authenticate manual uploads against a production backend that has
@@ -127,14 +128,29 @@ class _ManualUploadScreenState extends State<ManualUploadScreen> {
   }
 
   Future<void> _loadTokenAndRefresh() async {
-    final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString(kSyncTokenPrefsKey);
-    if (saved != null && saved.isNotEmpty && mounted) {
-      _tokenController.text = saved;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(kSyncTokenPrefsKey);
+      if (saved != null && saved.isNotEmpty && mounted) {
+        _tokenController.text = saved;
+      }
+      final group = prefs.getString(kSelectedGroupPrefsKey);
+      _selectedGroup = (group != null && group.isNotEmpty) ? group : null;
+      await _refreshList();
+    } catch (e, st) {
+      debugPrint('_loadTokenAndRefresh failed: $e');
+      await reportException(
+        e,
+        stackTrace: st,
+        hints: {'where': 'loadManualUploadState'},
+      );
+      if (!mounted) return;
+      setState(() {
+        _loadingList = false;
+        _statusOk = false;
+        _statusMessage = 'Не вдалося завантажити локальні дані.';
+      });
     }
-    final group = prefs.getString(kSelectedGroupPrefsKey);
-    _selectedGroup = (group != null && group.isNotEmpty) ? group : null;
-    await _refreshList();
   }
 
   Map<String, String> get _authHeaders {

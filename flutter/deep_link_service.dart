@@ -18,6 +18,7 @@ import 'package:flutter/foundation.dart';
 import 'package:app_links/app_links.dart';
 
 import 'deep_link.dart';
+import 'error_reporter.dart';
 
 /// Owns the app_links subscription and exposes the latest parsed group id
 /// via [pendingGroup], a ValueNotifier the schedule screen listens to.
@@ -39,8 +40,7 @@ class DeepLinkService {
 
   /// Subscribe to app_links (cold-start initial link + warm taps). Safe to
   /// call more than once. Errors from the platform channel (no handler, e.g.
-  /// desktop or a stripped test env) are swallowed: the app still launches
-  /// with its normal startup group selection.
+  /// desktop or a stripped test env) are reported without blocking startup.
   Future<void> init() async {
     if (_initialised) return;
     _initialised = true;
@@ -52,9 +52,13 @@ class DeepLinkService {
       _handle(initial);
       // Warm taps: a link tapped while the app was already running.
       _linkSub = appLinks.stringLinkStream.listen(_handle);
-    } on Exception catch (_) {
-      // Plugin not available (desktop / test). pendingGroup stays null and
-      // the app falls back to its normal group selection — never fatal.
+    } catch (error, stackTrace) {
+      debugPrint('Deep-link initialization failed: $error');
+      await reportException(
+        error,
+        stackTrace: stackTrace,
+        hints: {'where': 'deepLinkInit'},
+      );
     }
   }
 
