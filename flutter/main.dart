@@ -1,3 +1,6 @@
+import 'dart:ui' show PlatformDispatcher;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'api_config.dart' show kApiBaseUrl, kInitialGroup;
 import 'deep_link_service.dart';
@@ -9,6 +12,20 @@ import 'teacher_search_screen.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Catch UNCAUGHT async errors that escape `FlutterError.onError` (which only
+  // sees framework build/layout errors). In a release build these otherwise
+  // kill the process instantly — the "ukrduzt_schedule keeps stopping" dialog —
+  // with no red screen and no trace, because there is no ErrorWidget for them.
+  // Returning true keeps the app alive; the error + stack are printed so they
+  // show up in `adb logcat -s flutter` (and in CI's debug build) for diagnosis.
+  PlatformDispatcher.instance.onError = (error, stack) {
+    debugPrint('UNCAUGHT async error: $error\n$stack');
+    // Fire-and-forget so a failure to report never re-throws into the zone.
+    reportException(error, stackTrace: stack, hints: {'where': 'uncaught'});
+    return true;
+  };
+
   await initErrorReporting();
   bindFlutterErrorSink();
   await DeepLinkService.instance.init();
