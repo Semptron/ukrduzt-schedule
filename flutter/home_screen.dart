@@ -42,12 +42,6 @@ const Color _kGold = Color(0xFFD4AF37);
 // читає кеш при старті та офлайн. **Тримати синхронно.**
 const String _kScheduleCacheKeyPrefix = 'ukrduzt_schedule_cache_';
 
-String _hhMm(DateTime dt) {
-  final h = dt.hour.toString().padLeft(2, '0');
-  final m = dt.minute.toString().padLeft(2, '0');
-  return '$h:$m';
-}
-
 String _formatDdMmYyyy(DateTime dt) {
   final d = dt.day.toString().padLeft(2, '0');
   final m = dt.month.toString().padLeft(2, '0');
@@ -376,7 +370,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
     try {
-      await Share.share(_formatTodayForShare(day));
+      await SharePlus.instance
+          .share(ShareParams(text: _formatTodayForShare(day)));
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -406,6 +401,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _editReminder() async {
     final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
     var value = _reminderMinutes;
     final result = await showModalBottomSheet<int>(
       context: context,

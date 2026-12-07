@@ -1026,6 +1026,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       final ok = await launchUrl(webcal, mode: LaunchMode.externalApplication);
       if (!ok && mounted) {
         await Clipboard.setData(ClipboardData(text: httpsUrl));
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -1039,6 +1040,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
           stackTrace: st, hints: {'where': 'calendarSubscribe'});
       if (!mounted) return;
       await Clipboard.setData(ClipboardData(text: httpsUrl));
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -1251,7 +1253,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
 
     final text = _formatDayForTelegram(dateStr, dayLessons);
     try {
-      await Share.share(text);
+      await SharePlus.instance.share(ShareParams(text: text));
     } catch (e, st) {
       await reportException(e,
           stackTrace: st, hints: {'where': 'shareTelegram'});
@@ -1336,8 +1338,8 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       final bytes = Uint8List.fromList(utf8.encode(ics));
       final file = XFile.fromData(bytes,
           mimeType: 'text/calendar', name: 'ukrduzt_$dateStr.ics');
-      await Share.shareXFiles([file],
-          text: 'Розклад $_selectedGroup • $dateStr');
+      await SharePlus.instance.share(ShareParams(
+          files: [file], text: 'Розклад $_selectedGroup • $dateStr'));
     } catch (e, st) {
       await reportException(e, stackTrace: st, hints: {'where': 'exportIcs'});
       if (!mounted) return;
@@ -2359,10 +2361,10 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     // button. Skip it in the day list when it belongs to the active day, so
     // the same card isn't rendered twice and the list starts at the next pair.
     final featuredOnActiveDay = featuredLesson != null &&
-        featuredLesson!.date.trim() == activeDate.trim();
+        featuredLesson.date.trim() == activeDate.trim();
     final listLessons = featuredOnActiveDay
         ? visibleLessons
-            .where((l) => !_isSameLesson(l, featuredLesson!))
+            .where((l) => !_isSameLesson(l, featuredLesson))
             .toList()
         : visibleLessons;
     final selectedDayLessons = _lessons
