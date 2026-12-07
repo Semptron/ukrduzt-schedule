@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
+import android.util.Log
 import android.widget.RemoteViews
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -132,18 +133,26 @@ class NextLessonWidgetProvider : AppWidgetProvider() {
 
         /** Enqueue the periodic WorkManager job that refetches the payload. */
         fun scheduleRefresh(context: Context) {
-            val req = PeriodicWorkRequestBuilder<WidgetFetchWorker>(
-                Duration.ofMinutes(15),
-            ).setConstraints(
-                Constraints.Builder()
-                    .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
-                    .build(),
-            ).build()
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                "ukrduzt_widget_fetch",
-                ExistingPeriodicWorkPolicy.UPDATE,
-                req,
-            )
+            try {
+                val req = PeriodicWorkRequestBuilder<WidgetFetchWorker>(
+                    Duration.ofMinutes(15),
+                ).setConstraints(
+                    Constraints.Builder()
+                        .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                        .build(),
+                ).build()
+                WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                    "ukrduzt_widget_fetch",
+                    ExistingPeriodicWorkPolicy.UPDATE,
+                    req,
+                )
+            } catch (error: IllegalStateException) {
+                Log.w(
+                    "UkrduztWidget",
+                    "WorkManager unavailable; widget refresh was not scheduled",
+                    error,
+                )
+            }
         }
     }
 }
@@ -160,60 +169,74 @@ class WidgetFetchWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        val ctx = applicationContext
-        val prefs = ctx.getSharedPreferences(NextLessonWidgetProvider.PREFS, Context.MODE_PRIVATE)
-        val group = prefs.getString(NextLessonWidgetProvider.KEY_GROUP, null)
-        if (group.isNullOrEmpty()) {
-            // No group picked yet → nothing to fetch; keep "Пар немає" state.
-            prefs.edit().putBoolean(NextLessonWidgetProvider.KEY_HAS_LESSON, false).apply()
-            return@withContext Result.success()
-        }
-        val base = prefs.getString(
-            NextLessonWidgetProvider.KEY_API_BASE,
-            NextLessonWidgetProvider.DEFAULT_API_BASE,
-        ) ?: NextLessonWidgetProvider.DEFAULT_API_BASE
-        val url = URL("$base/api/v1/widget/${java.net.URLEncoder.encode(group, "UTF-8")}")
         try {
+            val ctx = applicationContext
+            val prefs = ctx.getSharedPreferences(
+                NextLessonWidgetProvider.PREFS,
+                Context.MODE_PRIVATE,
+            )
+            val group = prefs.getString(NextLessonWidgetProvider.KEY_GROUP, null)
+            if (group.isNullOrEmpty()) {
+                prefs.edit()
+                    .putBoolean(NextLessonWidgetProvider.KEY_HAS_LESSON, false)
+                    .apply()
+                return@withContext Result.success()
+            }
+            val base = prefs.getString(
+                NextLessonWidgetProvider.KEY_API_BASE,
+                NextLessonWidgetProvider.DEFAULT_API_BASE,
+            ) ?: NextLessonWidgetProvider.DEFAULT_API_BASE
+            val url = URL(
+                "$base/api/v1/widget/${java.net.URLEncoder.encode(group, "UTF-8")}",
+            )
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 10_000
                 readTimeout = 10_000
                 setRequestProperty("User-Agent", "UkrDUZT-Schedule-Widget/1.0 (Android)")
             }
-            conn.inputStream.bufferedReader().use { reader ->
-                val body = reader.readText()
-                val json = JSONObject(body)
-                val hasLesson = json.optBoolean("has_lesson", false)
-                val lesson = json.optJSONObject("next_lesson")
-                prefs.edit().apply {
-                    putBoolean(NextLessonWidgetProvider.KEY_HAS_LESSON, hasLesson)
-                    if (hasLesson && lesson != null) {
-                        putString(
-                            NextLessonWidgetProvider.KEY_PAYLOAD_SUBJECT,
-                            lesson.optString("subject", "Пара"),
-                        )
-                        val start = lesson.optString("time_start", "")
-                        val end = lesson.optString("time_end", "")
-                        putString(
-                            NextLessonWidgetProvider.KEY_PAYLOAD_TIME,
-                            if (start.isNotEmpty() && end.isNotEmpty()) "$start–$end" else start,
-                        )
-                        putString(
-                            NextLessonWidgetProvider.KEY_PAYLOAD_ROOM,
-                            lesson.optString("room", ""),
-                        )
-                        putString(
-                            NextLessonWidgetProvider.KEY_PAYLOAD_STARTS_IN,
-                            lesson.optString("starts_in", ""),
-                        )
-                    }
-                }.apply()
+            try {
+                if (conn.responseCode !in 200..299) {
+                    throw java.io.IOException(
+                        "Widget API returned HTTP ${conn.responseCode}",
+                    )
+                }
+                conn.inputStream.bufferedReader().use { reader ->
+                    val json = JSONObject(reader.readText())
+                    val hasLesson = json.optBoolean("has_lesson", false)
+                    val lesson = json.optJSONObject("next_lesson")
+                    prefs.edit().apply {
+                        putBoolean(NextLessonWidgetProvider.KEY_HAS_LESSON, hasLesson)
+                        if (hasLesson && lesson != null) {
+                            putString(
+                                NextLessonWidgetProvider.KEY_PAYLOAD_SUBJECT,
+                                lesson.optString("subject", "Пара"),
+                            )
+                            val start = lesson.optString("time_start", "")
+                            val end = lesson.optString("time_end", "")
+                            putString(
+                                NextLessonWidgetProvider.KEY_PAYLOAD_TIME,
+                                if (start.isNotEmpty() && end.isNotEmpty()) "$start–$end" else start,
+                            )
+                            putString(
+                                NextLessonWidgetProvider.KEY_PAYLOAD_ROOM,
+                                lesson.optString("room", ""),
+                            )
+                            putString(
+                                NextLessonWidgetProvider.KEY_PAYLOAD_STARTS_IN,
+                                lesson.optString("starts_in", ""),
+                            )
+                        }
+                    }.apply()
+                }
+            } finally {
+                conn.disconnect()
             }
             // Tell the provider to redraw now rather than wait for the next
             // onUpdate cycle.
             NextLessonWidgetProvider.refreshAll(ctx)
             Result.success()
         } catch (e: Exception) {
-            // Keep cached payload on failure; the next cycle retries.
+            Log.w("UkrduztWidget", "Widget refresh failed; keeping cached payload", e)
             Result.retry()
         }
     }

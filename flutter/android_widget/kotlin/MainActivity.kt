@@ -1,6 +1,7 @@
 package ua.edu.kart.schedule
 
 import android.content.Context
+import android.util.Log
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -67,9 +68,12 @@ class MainActivity : FlutterActivity() {
                                         )
                                         .build(),
                                 )
-                        } catch (_: Exception) {
-                            // WorkManager not initialised defensively; the
-                            // periodic worker still picks it up.
+                        } catch (error: IllegalStateException) {
+                            Log.w(
+                                "UkrduztWidget",
+                                "WorkManager unavailable; one-time refresh was not scheduled",
+                                error,
+                            )
                         }
                         result.success(null)
                     }

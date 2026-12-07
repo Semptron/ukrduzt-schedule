@@ -185,6 +185,7 @@ jobs:
       - name: Register ukrduzt:// deep link in AndroidManifest.xml
         run: |
           python3 - <<'PY'
+          import re
           from pathlib import Path
 
           manifest = Path("ukrduzt_app/android/app/src/main/AndroidManifest.xml")
@@ -194,22 +195,30 @@ jobs:
               print("ukrduzt:// intent filter already present; skipping.")
           else:
               intent_filter = (
-                  '        <activity-alias\n'
-                  '            android:name=".DeepLinkAlias"\n'
-                  '            android:targetActivity=".MainActivity"\n'
-                  '            android:exported="true"\n'
-                  '            android:enabled="true">\n'
-                  '            <intent-filter android:autoVerify="false">\n'
+                  '            <intent-filter>\n'
                   '                <action android:name="android.intent.action.VIEW" />\n'
                   '                <category android:name="android.intent.category.DEFAULT" />\n'
                   '                <category android:name="android.intent.category.BROWSABLE" />\n'
                   '                <data android:scheme="ukrduzt" android:host="group" />\n'
                   '            </intent-filter>\n'
-                  '        </activity-alias>\n'
               )
-              if "</application>" not in text:
-                  raise RuntimeError("</application> tag not found in AndroidManifest.xml")
-              text = text.replace("</application>", intent_filter + "</application>", 1)
+              activity = re.search(
+                  r'<activity\b(?=[^>]*\bandroid:name=["\'][^"\']*MainActivity["\'])[^>]*>',
+                  text,
+              )
+              if activity is None:
+                  raise RuntimeError("MainActivity not found in AndroidManifest.xml")
+              activity_tag = re.sub(
+                  r'\bandroid:name=["\'][^"\']*["\']',
+                  'android:name="ua.edu.kart.schedule.MainActivity"',
+                  activity.group(0),
+                  count=1,
+              )
+              text = text[:activity.start()] + activity_tag + text[activity.end():]
+              activity_end = text.find("</activity>", activity.start() + len(activity_tag))
+              if activity_end == -1:
+                  raise RuntimeError("MainActivity has no closing </activity> tag")
+              text = text[:activity_end] + intent_filter + text[activity_end:]
               manifest.write_text(text, encoding="utf-8")
           PY
 
@@ -247,7 +256,7 @@ jobs:
           else:
               receiver = (
                   '        <receiver\n'
-                  '            android:name=".NextLessonWidgetProvider"\n'
+                  '            android:name="ua.edu.kart.schedule.NextLessonWidgetProvider"\n'
                   '            android:exported="true">\n'
                   '            <intent-filter>\n'
                   '                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />\n'
@@ -261,6 +270,110 @@ jobs:
                   raise RuntimeError("</application> tag not found")
               text = text.replace("</application>", receiver + "</application>", 1)
               manifest.write_text(text, encoding="utf-8")
+          PY
+
+      - name: Validate generated Android manifest and widget resources
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          android_dir = Path("ukrduzt_app/android/app/src/main")
+          manifest_path = android_dir / "AndroidManifest.xml"
+          root = ET.parse(manifest_path).getroot()
+          android_ns = "{http://schemas.android.com/apk/res/android}"
+          application = root.find("application")
+          if application is None:
+              raise RuntimeError("AndroidManifest.xml has no application element")
+          if application.get(android_ns + "label") != "@string/app_name":
+              raise RuntimeError("Application label is not connected to @string/app_name")
+
+          strings_path = android_dir / "res/values/strings.xml"
+          strings_root = ET.parse(strings_path).getroot()
+          app_name = next(
+              (
+                  element.text
+                  for element in strings_root.findall("string")
+                  if element.get("name") == "app_name"
+              ),
+              None,
+          )
+          if app_name != "УкрДУЗТ Розклад":
+              raise RuntimeError("Android app name is not 'УкрДУЗТ Розклад'")
+
+          permissions = {
+              element.get(android_ns + "name")
+              for element in root.findall("uses-permission")
+          }
+          if "android.permission.INTERNET" not in permissions:
+              raise RuntimeError("INTERNET permission is missing from AndroidManifest.xml")
+
+          main_activity = next(
+              (
+                  element
+                  for element in application.findall("activity")
+                  if element.get(android_ns + "name")
+                  == "ua.edu.kart.schedule.MainActivity"
+              ),
+              None,
+          )
+          if main_activity is None:
+              raise RuntimeError("Custom MainActivity is not registered in AndroidManifest.xml")
+          if main_activity.get(android_ns + "exported") != "true":
+              raise RuntimeError("MainActivity must be exported for Android launcher intents")
+          intent_actions = {
+              action.get(android_ns + "name")
+              for intent_filter in main_activity.findall("intent-filter")
+              for action in intent_filter.findall("action")
+          }
+          if "android.intent.action.MAIN" not in intent_actions:
+              raise RuntimeError("MainActivity has no launcher intent filter")
+          if "android.intent.action.VIEW" not in intent_actions:
+              raise RuntimeError("MainActivity has no deep-link intent filter")
+          if not any(
+              data.get(android_ns + "scheme") == "ukrduzt"
+              and data.get(android_ns + "host") == "group"
+              for intent_filter in main_activity.findall("intent-filter")
+              for data in intent_filter.findall("data")
+          ):
+              raise RuntimeError("MainActivity has no ukrduzt://group deep-link route")
+
+          receivers = {
+              element.get(android_ns + "name"): element
+              for element in application.findall("receiver")
+          }
+          provider = receivers.get("ua.edu.kart.schedule.NextLessonWidgetProvider")
+          if provider is None:
+              raise RuntimeError("Widget provider is not registered in AndroidManifest.xml")
+          if provider.get(android_ns + "exported") != "true":
+              raise RuntimeError("Widget provider must be exported for launcher updates")
+
+          provider_xml = android_ns + "resource"
+          meta_data = next(
+              (
+                  element
+                  for element in provider.findall("meta-data")
+                  if element.get(android_ns + "name")
+                  == "android.appwidget.provider"
+              ),
+              None,
+          )
+          if meta_data is None or meta_data.get(provider_xml) != "@xml/next_lesson_widget_info":
+              raise RuntimeError("Widget provider metadata is missing or incorrect")
+
+          required_resources = [
+              android_dir / "res/xml/next_lesson_widget_info.xml",
+              android_dir / "res/layout/widget_next_lesson.xml",
+              android_dir / "res/drawable/widget_background.xml",
+              android_dir / "res/values/widget_strings.xml",
+              android_dir / "kotlin/ua/edu/kart/schedule/MainActivity.kt",
+              android_dir / "kotlin/ua/edu/kart/schedule/NextLessonWidgetProvider.kt",
+          ]
+          missing = [str(path) for path in required_resources if not path.is_file()]
+          if missing:
+              raise RuntimeError("Missing Android widget files: " + ", ".join(missing))
+
+          print("Android manifest and widget resources validated.")
           PY
 
       - name: Configure Android SDK 36, namespace, and Android dependencies
