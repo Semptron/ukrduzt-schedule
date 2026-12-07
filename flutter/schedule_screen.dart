@@ -531,6 +531,25 @@ class _ScheduleScreenState extends State<ScheduleScreen>
   }
 
   Future<void> _initScreen() async {
+    try {
+      await _initializeScreen();
+    } catch (e, st) {
+      debugPrint('_initScreen failed: $e');
+      await reportException(
+        e,
+        stackTrace: st,
+        hints: {'where': 'initScreen'},
+      );
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _offlineBanner = true;
+        _error = 'Не вдалося завантажити локальні дані. Перезапустіть екран.';
+      });
+    }
+  }
+
+  Future<void> _initializeScreen() async {
     final prefs = await SharedPreferences.getInstance();
 
     final savedGroup = prefs.getString(kSelectedGroupPrefsKey);
@@ -549,19 +568,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
           break;
         }
       }
-    }
-
-    // Discover whether the curator has uploaded anything for this group, so
-    // the "Куратор" chip only appears when there is data behind it and the
-    // first-launch default can pick the most authoritative source. Uses the
-    // public /api/v1/groups?source=manual list (no admin token needed).
-    await _refreshHasManual();
-    if (savedSource == null) {
-      // No saved preference → first launch. Default to the most authoritative
-      // source available: the curator's file when one exists, else the site.
-      // "Усі" stays opt-in (the student taps it to compare sources).
-      _source =
-          _hasManualData ? ScheduleSource.manual : ScheduleSource.portal;
     }
 
     final savedLead = prefs.getString(kReminderLeadMinutesPrefsKey);
@@ -619,7 +625,16 @@ class _ScheduleScreenState extends State<ScheduleScreen>
 
     final rawGroups = prefs.getString(kGroupsCachePrefsKey);
     if (rawGroups != null && rawGroups.isNotEmpty) {
-      _groups = _sanitizeGroups(jsonDecode(rawGroups) as List<dynamic>);
+      try {
+        _groups = _sanitizeGroups(jsonDecode(rawGroups) as List<dynamic>);
+      } catch (e, st) {
+        debugPrint('Ignoring invalid cached groups: $e');
+        await reportException(
+          e,
+          stackTrace: st,
+          hints: {'where': 'readGroupsCache'},
+        );
+      }
     }
     if (_groupChosen &&
         _selectedGroup.isNotEmpty &&
@@ -640,8 +655,15 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       });
     }
 
+    // Load cached content before waiting on the network. A slow or unavailable
+    // backend must not keep an offline schedule hidden behind the spinner.
+    await _refreshHasManual();
+    if (savedSource == null) {
+      _source =
+          _hasManualData ? ScheduleSource.manual : ScheduleSource.portal;
+    }
+
     await _fetchGroups(prefs);
-    await ReminderService.instance.init();
     if (!_groupChosen) {
       if (!mounted) return;
       setState(() => _loading = false);
@@ -701,10 +723,22 @@ class _ScheduleScreenState extends State<ScheduleScreen>
   List<LessonModel> _readCachedLessons(SharedPreferences prefs, String group) {
     final raw = prefs.getString(_scheduleCacheKey(group));
     if (raw == null || raw.isEmpty) return [];
-    final list = jsonDecode(raw) as List<dynamic>;
-    return list
-        .map((e) => LessonModel.fromJson(e as Map<String, dynamic>))
-        .toList();
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .map((e) => LessonModel.fromJson(e as Map<String, dynamic>))
+          .toList();
+    } catch (e, st) {
+      debugPrint('Ignoring invalid cached schedule for "$group": $e');
+      unawaited(
+        reportException(
+          e,
+          stackTrace: st,
+          hints: {'where': 'readScheduleCache', 'group': group},
+        ),
+      );
+      return [];
+    }
   }
 
   ZoomAccessConfig? _getZoomConfig(LessonModel lesson) =>
@@ -789,30 +823,51 @@ class _ScheduleScreenState extends State<ScheduleScreen>
 
   Future<void> _rescheduleReminders() async {
     if (_reminderLeadMin <= 0) {
-      await ReminderService.instance.cancelAll();
       return;
     }
-    await ReminderService.instance.cancelAll();
-    final now = kyivNow();
-    int id = 1;
-    for (final l in _lessons) {
-      final start = _parseLessonDateTime(l.date, l.timeStart);
-      final end = _parseLessonDateTime(l.date, l.timeEnd);
-      if (start == null || end == null) continue;
-      final fireAt = start.subtract(Duration(minutes: _reminderLeadMin));
-      if (!fireAt.isAfter(now)) continue;
-      await ReminderService.instance.scheduleOne(
-        id: id,
-        lessonStart: start,
-        lessonEnd: end,
-        subject: l.subject,
-        lessonNumber: '${l.lessonNumber} пара',
-        room: l.room,
-        teacher: displayTeacher(l.teacher),
-        leadMinutes: _reminderLeadMin,
+    try {
+      await ReminderService.instance.cancelAll();
+      final now = kyivNow();
+      int id = 1;
+      for (final l in _lessons) {
+        final start = _parseLessonDateTime(l.date, l.timeStart);
+        final end = _parseLessonDateTime(l.date, l.timeEnd);
+        if (start == null || end == null) continue;
+        final fireAt = start.subtract(Duration(minutes: _reminderLeadMin));
+        if (!fireAt.isAfter(now)) continue;
+        await ReminderService.instance.scheduleOne(
+          id: id,
+          lessonStart: start,
+          lessonEnd: end,
+          subject: l.subject,
+          lessonNumber: '${l.lessonNumber} пара',
+          room: l.room,
+          teacher: displayTeacher(l.teacher),
+          leadMinutes: _reminderLeadMin,
+        );
+        id++;
+        if (id > 500) break;
+      }
+    } catch (e, st) {
+      debugPrint('_rescheduleReminders failed: $e');
+      await reportException(
+        e,
+        stackTrace: st,
+        hints: {'where': 'rescheduleReminders'},
       );
-      id++;
-      if (id > 500) break;
+    }
+  }
+
+  Future<void> _cancelReminders() async {
+    try {
+      await ReminderService.instance.cancelAll();
+    } catch (e, st) {
+      debugPrint('_cancelReminders failed: $e');
+      await reportException(
+        e,
+        stackTrace: st,
+        hints: {'where': 'cancelReminders'},
+      );
     }
   }
 
@@ -889,7 +944,11 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     await prefs.setString(kReminderLeadMinutesPrefsKey, chosen.toString());
     if (!mounted) return;
     setState(() => _reminderLeadMin = chosen);
-    await _rescheduleReminders();
+    if (chosen == 0) {
+      await _cancelReminders();
+    } else {
+      await _rescheduleReminders();
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(

@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:ui' show PlatformDispatcher;
+
 import 'package:flutter/material.dart';
 import 'api_config.dart' show kApiBaseUrl, kInitialGroup;
 import 'deep_link_service.dart';
@@ -7,12 +10,52 @@ import 'manual_upload_screen.dart';
 import 'schedule_screen.dart';
 import 'teacher_search_screen.dart';
 
-void main() async {
-  WidgetsFlutterBinding.ensureInitialized();
-  await initErrorReporting();
-  bindFlutterErrorSink();
-  await DeepLinkService.instance.init();
-  runApp(const UkrduztCorrespondenceApp());
+void main() {
+  runZonedGuarded<void>(() {
+    WidgetsFlutterBinding.ensureInitialized();
+    PlatformDispatcher.instance.onError = (error, stackTrace) {
+      _handleUncaughtError(error, stackTrace);
+      return true;
+    };
+
+    runApp(const UkrduztCorrespondenceApp());
+    unawaited(_initializeErrorReporting());
+    unawaited(_initializeDeepLinks());
+  }, _handleUncaughtError);
+}
+
+Future<void> _initializeErrorReporting() async {
+  try {
+    await initErrorReporting();
+  } catch (error, stackTrace) {
+    _handleUncaughtError(error, stackTrace);
+  } finally {
+    bindFlutterErrorSink();
+  }
+}
+
+Future<void> _initializeDeepLinks() async {
+  try {
+    await DeepLinkService.instance.init();
+  } catch (error, stackTrace) {
+    _handleUncaughtError(error, stackTrace);
+  }
+}
+
+void _handleUncaughtError(Object error, StackTrace stackTrace) {
+  debugPrint('Uncaught application error: $error\n$stackTrace');
+  unawaited(_reportUncaughtError(error, stackTrace));
+}
+
+Future<void> _reportUncaughtError(Object error, StackTrace stackTrace) async {
+  try {
+    await reportException(error, stackTrace: stackTrace);
+  } catch (reportingError, reportingStackTrace) {
+    debugPrint(
+      'Failed to report application error: $reportingError\n'
+      '$reportingStackTrace',
+    );
+  }
 }
 
 class UkrduztCorrespondenceApp extends StatelessWidget {

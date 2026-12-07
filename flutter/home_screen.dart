@@ -15,6 +15,7 @@ import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'error_reporter.dart';
 import 'lesson_ui_helpers.dart' show getZoomConfig, launchZoom;
 import 'manual_upload_screen.dart' show ManualUploadScreen;
 import 'schedule_screen.dart'
@@ -215,9 +216,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _reminderMinutes = int.tryParse(reminderStr ?? '') ?? 5;
         _loading = false;
       });
-    } catch (_) {
-      // Тестове середовище без mock-SharedPreferences або збій prefs на
-      // пристрої — не вкидати, просто показати порожній стан.
+    } catch (e, st) {
+      debugPrint('_loadAll failed: $e');
+      await reportException(
+        e,
+        stackTrace: st,
+        hints: {'where': 'loadHomeState'},
+      );
       if (mounted) setState(() => _loading = false);
     }
   }

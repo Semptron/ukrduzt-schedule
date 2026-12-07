@@ -19,6 +19,8 @@
 // To enable in a release build:
 //   flutter build apk --release --dart-define=SENTRY_DSN=https://...@sentry.io/123
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:sentry_flutter/sentry_flutter.dart';
 
@@ -58,11 +60,17 @@ Future<void> reportException(
   Map<String, dynamic>? hints,
 }) async {
   if (!_enabled) return;
-  await Sentry.captureException(
-    exception,
-    stackTrace: stackTrace,
-    hint: hints != null ? Hint.withMap(hints) : null,
-  );
+  try {
+    await Sentry.captureException(
+      exception,
+      stackTrace: stackTrace,
+      hint: hints != null ? Hint.withMap(hints) : null,
+    );
+  } catch (error, reportingStackTrace) {
+    debugPrint(
+      'Sentry failed to capture exception: $error\n$reportingStackTrace',
+    );
+  }
 }
 
 /// Capture an error message (string, not an exception). Use for "soft"
@@ -70,10 +78,14 @@ Future<void> reportException(
 /// production (e.g. a non-fatal parse skip).
 Future<void> reportError(String message, {Map<String, dynamic>? hints}) async {
   if (!_enabled) return;
-  await Sentry.captureMessage(
-    message,
-    hint: hints != null ? Hint.withMap(hints) : null,
-  );
+  try {
+    await Sentry.captureMessage(
+      message,
+      hint: hints != null ? Hint.withMap(hints) : null,
+    );
+  } catch (error, stackTrace) {
+    debugPrint('Sentry failed to capture message: $error\n$stackTrace');
+  }
 }
 
 /// Hook Flutter's own error sink so framework-level widget build failures
@@ -83,10 +95,19 @@ Future<void> reportError(String message, {Map<String, dynamic>? hints}) async {
 void bindFlutterErrorSink() {
   final original = FlutterError.onError;
   FlutterError.onError = (details) {
-    FlutterError.presentError(details);
-    // Fire-and-forget: reporting must not block the framework's error
-    // handling path.
-    reportException(details.exception, stackTrace: details.stack);
-    original?.call(details);
+    if (original != null) {
+      original(details);
+    } else {
+      FlutterError.presentError(details);
+    }
+    unawaited(_reportFlutterError(details));
   };
+}
+
+Future<void> _reportFlutterError(FlutterErrorDetails details) async {
+  try {
+    await reportException(details.exception, stackTrace: details.stack);
+  } catch (error, stackTrace) {
+    debugPrint('Failed to report Flutter error: $error\n$stackTrace');
+  }
 }
