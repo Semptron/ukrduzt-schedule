@@ -1,14 +1,5 @@
-// Unit tests for the UX Phase 1 helpers in schedule_screen.dart:
-// group search filter, calendar-subscribe URI builder, /api/v1/bells
-// parsing, current/next bell lookup and the showDatePicker date range.
-// Pure functions only — no network, no device, same style as
-// schedule_screen_test.dart.
-
 import 'package:flutter_test/flutter_test.dart';
-
-// CI copies everything under flutter/ into lib/, so we import the screen
-// as if it were a library.
-import 'package:ukrduzt_schedule/schedule_screen.dart';
+import 'package:ukrduzt_app/schedule_screen.dart';
 
 void main() {
   group('filterGroups', () {
@@ -21,8 +12,6 @@ void main() {
 
     test('substring match is case-insensitive for latin and cyrillic', () {
       expect(filterGroups(groups, 'ллг'), ['101-ЛЛГ-з26']);
-      // Запит теж кирилицею: пошук — точний за підрядком, без
-      // транслітерації, тому латинський 'ET' не збігається з кириличним 'ЕТ'.
       expect(filterGroups(groups, 'ЕТ-З'), ['104-ЕТ-з26']);
       expect(filterGroups(groups, 'cs-101'), ['CS-101-en']);
       expect(filterGroups(groups, '101'), ['101-ЛЛГ-з26', 'CS-101-en']);
@@ -111,7 +100,6 @@ void main() {
     ];
 
     test('inside a slot returns its index', () {
-      // Kyiv wallclock is carried in the hour/minute fields (kyivNow()).
       final now = DateTime.utc(2026, 11, 30, 10, 45);
       expect(currentBellIndex(bells, now), 1);
     });
@@ -130,8 +118,6 @@ void main() {
     test('nextBellIndex finds the upcoming slot', () {
       expect(nextBellIndex(bells, DateTime.utc(2026, 11, 30, 8, 0)), 0);
       expect(nextBellIndex(bells, DateTime.utc(2026, 11, 30, 10, 25)), 1);
-      // 10:35 — друга пара вже триває (почалася о 10:30), тому наступна —
-      // третя. А о 12:30 третя пара сама триває: наступної немає (null).
       expect(nextBellIndex(bells, DateTime.utc(2026, 11, 30, 10, 35)), 2);
       expect(nextBellIndex(bells, DateTime.utc(2026, 11, 30, 12, 30)), isNull);
       expect(nextBellIndex(bells, DateTime.utc(2026, 11, 30, 23, 0)), isNull);
