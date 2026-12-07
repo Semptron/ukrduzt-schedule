@@ -201,9 +201,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
   List<String> _groups = [];
   List<LessonModel> _lessons = [];
   ScheduleSource _source = ScheduleSource.all;
-  // True when the current group has at least one curator-uploaded lesson.
-  // Drives the dynamic "Куратор" chip: it is shown only when curator data
-  // exists, so a group with no uploads isn't offered an empty filter.
   bool _hasManualData = false;
   Map<String, ZoomAccessConfig> _zoomConfigs = {};
   Map<String, String> _lessonNotes = {};
@@ -284,15 +281,8 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       }
     }
 
-    // Discover whether the curator has uploaded anything for this group, so
-    // the "Куратор" chip only appears when there is data behind it and the
-    // first-launch default can pick the most authoritative source. Uses the
-    // public /api/v1/groups?source=manual list (no admin token needed).
     await _refreshHasManual();
     if (savedSource == null) {
-      // No saved preference → first launch. Default to the most authoritative
-      // source available: the curator's file when one exists, else the site.
-      // "Усі" stays opt-in (the student taps it to compare sources).
       _source =
           _hasManualData ? ScheduleSource.manual : ScheduleSource.portal;
     }
@@ -352,7 +342,9 @@ class _ScheduleScreenState extends State<ScheduleScreen>
 
     final rawGroups = prefs.getString(kGroupsCachePrefsKey);
     if (rawGroups != null && rawGroups.isNotEmpty) {
-      _groups = _sanitizeGroups(jsonDecode(rawGroups) as List<dynamic>);
+      try {
+        _groups = _sanitizeGroups(jsonDecode(rawGroups) as List<dynamic>);
+      } catch (_) {}
     }
     if (_groupChosen &&
         _selectedGroup.isNotEmpty &&
@@ -432,12 +424,17 @@ class _ScheduleScreenState extends State<ScheduleScreen>
   }
 
   List<LessonModel> _readCachedLessons(SharedPreferences prefs, String group) {
+    if (group.trim().isEmpty) return [];
     final raw = prefs.getString(_scheduleCacheKey(group));
     if (raw == null || raw.isEmpty) return [];
-    final list = jsonDecode(raw) as List<dynamic>;
-    return list
-        .map((e) => LessonModel.fromJson(e as Map<String, dynamic>))
-        .toList();
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .map((e) => LessonModel.fromJson(e as Map<String, dynamic>))
+          .toList();
+    } catch (_) {
+      return [];
+    }
   }
 
   ZoomAccessConfig? _getZoomConfig(LessonModel lesson) =>
@@ -676,11 +673,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     return _groups;
   }
 
-  /// Refresh [_hasManualData] by asking the API which groups have at least
-  /// one curator-uploaded lesson. Drives the dynamic "Куратор" chip: it is
-  /// shown only when the current group is in that list, so a group with no
-  /// uploads is never offered an empty filter. Falls back silently (leaving
-  /// the previous value) on network errors — the schedule fetch still runs.
   Future<void> _refreshHasManual() async {
     try {
       final uri = Uri.parse(
@@ -688,7 +680,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       );
       final resp = await http
           .get(uri, headers: kHttpHeaders)
-          .timeout(kScheduleTimeout);
+          .timeout(kMetadataTimeout);
       bool next = false;
       if (resp.statusCode == 200) {
         final data = jsonDecode(resp.body) as Map<String, dynamic>;
@@ -702,7 +694,8 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       setState(() => _hasManualData = next);
     } catch (e, st) {
       debugPrint('_refreshHasManual failed: $e');
-      await reportException(e, stackTrace: st, hints: {'where': 'refreshHasManual'});
+      await reportException(e,
+          stackTrace: st, hints: {'where': 'refreshHasManual'});
     }
   }
 
@@ -809,9 +802,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
         final availableDates = _sortedDates(items, fromTodayOnly: false);
         setState(() {
           _lessons = items;
-          // In "Усі" mode the response mixes both sources, so it tells us
-          // whether curator data exists for this group. Keep the chip state
-          // in sync without an extra round-trip.
           if (_source == ScheduleSource.all) {
             _hasManualData =
                 items.any((l) => l.source == ScheduleSource.manual);
@@ -964,10 +954,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
               'оновлює його автоматично після кожної зміни на порталі.',
             ),
             const SizedBox(height: 8),
-            // Full URL (not truncated) so the user can read/verify it, plus a
-            // dedicated inline copy button. SelectableText also allows manual
-            // partial copy. The action-row "Скопіювати посилання" stays as a
-            // secondary affordance.
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -2184,10 +2170,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
             'Сайт',
             icon: Icons.language_outlined,
           ),
-          // The "Куратор" tab appears only once curator data exists for this
-          // group (see _hasManualData). Kept visible while the user is on it
-          // even if a refresh momentarily clears the flag, so the selected
-          // state never orphan. Hidden for groups with no uploads.
           if (_hasManualData || _source == ScheduleSource.manual)
             buildTab(
               ScheduleSource.manual,
@@ -2257,9 +2239,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                   color: Color(0xFFD0D7E6),
                 ),
               ),
-              // In "Усі" mode the hero card is also badged with its source,
-              // matching the list cards, so the live/next pair's origin is
-              // never ambiguous on a mixed-source day.
               if (_source == ScheduleSource.all) ...[
                 const SizedBox(width: 8),
                 SourceBadge(
@@ -2357,9 +2336,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     final activeDate = _selectedDate ?? todayStr;
     final visibleLessons = _buildVisibleLessons(activeDate);
     final featuredLesson = _findFeaturedLesson(_lessons);
-    // The hero card already shows the featured lesson's live status + Zoom
-    // button. Skip it in the day list when it belongs to the active day, so
-    // the same card isn't rendered twice and the list starts at the next pair.
     final featuredOnActiveDay = featuredLesson != null &&
         featuredLesson.date.trim() == activeDate.trim();
     final listLessons = featuredOnActiveDay
@@ -2721,12 +2697,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                             textAlign: TextAlign.center,
                                           ),
                                           const SizedBox(height: 12),
-                                          // When a single-source filter is
-                                          // empty for this day, offer a quick
-                                          // jump to "Усі" — the other source
-                                          // may have the pair. In "Усі" the day
-                                          // is genuinely free, so offer the
-                                          // all-dates view instead.
                                           if (_source !=
                                               ScheduleSource.all)
                                             OutlinedButton(
@@ -2814,12 +2784,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                                         ),
                                                       ),
                                                     ),
-                                                    // In "Усі" mode every card
-                                                    // is badged with its source
-                                                    // (Сайт / Куратор / замінено)
-                                                    // so mixed-source days read
-                                                    // clearly. Hidden in
-                                                    // single-source modes.
                                                     if (_source ==
                                                         ScheduleSource.all) ...[
                                                       const SizedBox(width: 8),
@@ -3089,4 +3053,3 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     );
   }
 }
-
