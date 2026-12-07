@@ -146,7 +146,7 @@ class SourceBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (source == ScheduleSource.all) return const SizedBox.shrink();
+    if (source != ScheduleSource.all) return const SizedBox.shrink();
     final isManual = source == ScheduleSource.manual;
     final color = isManual ? _curatorColor : _siteColor;
     final icon =
