@@ -146,7 +146,7 @@ class SourceBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (source != ScheduleSource.all) return const SizedBox.shrink();
+    if (source == ScheduleSource.all) return const SizedBox.shrink();
     final isManual = source == ScheduleSource.manual;
     final color = isManual ? _curatorColor : _siteColor;
     final icon =
@@ -155,9 +155,9 @@ class SourceBadge extends StatelessWidget {
     final core = Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.14),
+        color: color.withOpacity(0.14),
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: color.withValues(alpha: 0.5), width: 1),
+        border: Border.all(color: color.withOpacity(0.5), width: 1),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -177,7 +177,7 @@ class SourceBadge extends StatelessWidget {
             Icon(
               Icons.language_outlined,
               size: 11,
-              color: _siteColor.withValues(alpha: 0.75),
+              color: _siteColor.withOpacity(0.75),
             ),
           ],
         ],

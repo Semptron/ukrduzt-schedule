@@ -17,6 +17,7 @@ Concurrency model:
   while the database is being rebuilt.
 """
 
+
 import asyncio
 import io
 import logging
@@ -24,6 +25,8 @@ import os
 import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+
+from tzutil import to_ics_utc
 from typing import Any
 
 from fastapi import (
@@ -41,13 +44,9 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
-from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.errors import RateLimitExceeded
-from slowapi.util import get_remote_address
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-import backup
 from database import (
     add_manual_file,
     delete_manual_file,
@@ -58,15 +57,15 @@ from database import (
     list_teachers,
     query_lessons,
 )
-from ics import build_vevent
+from parser import BELLS, parse_schedule_pdf_detailed
+from quality import pdf_date_status, sanitize_lessons, stale_lesson_warning
+import backup
 from json_logging import (
     configure_json_logging,
     new_request_id,
     request_id_var,
     with_request_id,
 )
-from parser import BELLS, parse_schedule_pdf_detailed
-from quality import pdf_date_status, sanitize_lessons, stale_lesson_warning
 from scraper import run_sync, sha256_bytes
 from widget_endpoint import build_widget_payload
 
@@ -103,9 +102,8 @@ CORS_ALLOW_CREDENTIALS = bool(CORS_ALLOW_ORIGINS)  # credentials require explici
 # host-header spoofing and DNS-rebinding-style attacks.
 _allowed_hosts_raw = os.environ.get("ALLOWED_HOSTS", "*")
 ALLOWED_HOSTS: list[str] = (
-    ["*"]
-    if _allowed_hosts_raw.strip() == "*"
-    else [h.strip() for h in _allowed_hosts_raw.split(",") if h.strip()]
+    ["*"] if _allowed_hosts_raw.strip() == "*" else
+    [h.strip() for h in _allowed_hosts_raw.split(",") if h.strip()]
 )
 
 # --- concurrency state -----------------------------------------------------
@@ -126,20 +124,6 @@ def _normalize_query_text(value: str | None) -> str | None:
     return cleaned or None
 
 
-def _ics_sort_key(it: dict[str, Any]) -> tuple[int, int, int, int]:
-    raw = (it.get("date") or "").strip()
-    try:
-        d, m, y = map(int, raw.split("."))
-        date_tuple = (y, m, d)
-    except Exception:
-        date_tuple = (9999, 12, 31)
-    try:
-        lnum = int(it.get("lesson_number") or 0)
-    except Exception:
-        lnum = 0
-    return (*date_tuple, lnum)
-
-
 def _execute_sync_safe(force: bool = False) -> dict[str, Any] | None:
     """Run a sync under ``_sync_lock`` and update the shared stats.
 
@@ -149,18 +133,23 @@ def _execute_sync_safe(force: bool = False) -> dict[str, Any] | None:
     """
     global _initial_sync_done, _last_sync_stats, _last_sync_error
 
+    # Acquire the work lock. The Event has already been set by the caller, so
+    # other observers know a sync is in flight; the lock just makes sure two
+    # threads don't actually run together.
     if not _sync_lock.acquire(blocking=False):
         return None
 
     try:
+        # Bind a request_id for the whole sync so all log lines it emits
+        # (scraper, database, backup) share one id — invaluable when triaging
+        # a sync that went wrong from a Render log stream.
         with with_request_id(f"sync-{new_request_id()}"):
             stats = run_sync(force=force)
             _last_sync_stats = stats
             _last_sync_error = None
             _initial_sync_done = True
             logger.info(
-                "Schedule sync finished: %s",
-                stats,
+                "Schedule sync finished: %s", stats,
                 extra={"sync_stats": stats, "force": force},
             )
             return stats
@@ -168,9 +157,7 @@ def _execute_sync_safe(force: bool = False) -> dict[str, Any] | None:
         _last_sync_error = str(exc)
         _initial_sync_done = True
         logger.warning(
-            "Schedule sync error: %s",
-            exc,
-            exc_info=True,
+            "Schedule sync error: %s", exc, exc_info=True,
             extra={"force": force},
         )
         return None
@@ -200,6 +187,9 @@ async def background_sync_loop() -> None:
     """Run periodic syncs until the app shuts down."""
     while True:
         try:
+            # The background loop is the only writer when no operator is
+            # hitting /api/v1/sync, so we don't need the "already running"
+            # shortcut — _start_sync handles it.
             _start_sync(force=False)
         except asyncio.CancelledError:
             raise
@@ -211,8 +201,15 @@ async def background_sync_loop() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    # Restore the latest off-site backup if the local DB is empty — the
+    # Render free tier has an ephemeral disk, so without this a redeploy
+    # would wipe the curator's manual uploads (Розділ 2). No-op when the
+    # bucket is unconfigured (local dev, tests). Runs before the first
+    # sync so the restored rows are visible immediately.
     if backup.is_enabled():
         backup.restore_if_empty()
+    # Kick off the first sync immediately (non-blocking) so the API is ready
+    # to serve stale/empty data with a 503 hint while the initial parse runs.
     _start_sync(force=False)
     task = asyncio.create_task(background_sync_loop())
     try:
@@ -227,12 +224,26 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="UkrDUZT Correspondence Schedule API", lifespan=lifespan)
 
+# Per-IP rate limiting so one client (or a scraper bot) can't starve the
+# Render free instance. Limits are generous for the read endpoints (a
+# student opens the schedule a handful of times a day) and tight for the
+# admin/sync endpoints (which are expensive). In tests, TestClient uses a
+# fixed remote address so the in-memory counter behaves predictably.
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.util import get_remote_address
+from slowapi.errors import RateLimitExceeded
+
 limiter = Limiter(key_func=get_remote_address, storage_uri="memory://")
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
+# Compress JSON responses > ~1 KB — schedule payloads can be a few hundred KB.
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
+# CORS: API is consumed by the Flutter app and any browser client. When
+# ``CORS_ALLOW_ORIGINS`` is the wildcard (default) we disable credentials —
+# the CORS spec forbids ``*`` together with ``allow_credentials=True``, and
+# FastAPI/Starlette would silently drop credentialed requests.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ALLOW_ORIGINS or ["*"],
@@ -241,11 +252,21 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# TrustedHostMiddleware: rejects any request whose Host header isn't on
+# ALLOWED_HOSTS. With the default "*" this is a no-op; set an explicit list
+# in production to stop host-header spoofing. Added after CORS so the CORS
+# preflight still gets a 400 (not a CORS error) on a spoofed host.
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
-    """Adds a conservative set of HTTP security headers to every response."""
+    """Adds a conservative set of HTTP security headers to every response.
+
+    HSTS tells browsers to use HTTPS for a year (we're behind Render's TLS
+    terminator). X-Content-Type-Options stops MIME-sniffing. X-Frame-Options
+    + Content-Security deny iframe embedding (clickjacking defense).
+    Referrer-Policy leaks only the origin on cross-origin navigations.
+    """
 
     async def dispatch(self, request, call_next):
         response = await call_next(request)
@@ -255,12 +276,21 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        # Allow only same-origin resources; the API serves no inline scripts
+        # or remote assets, so default-src 'self' is sufficient.
         response.headers["Content-Security-Policy"] = "default-src 'self'"
         return response
 
 
 class RequestIdMiddleware(BaseHTTPMiddleware):
-    """Assign/propagate a per-request id for log correlation."""
+    """Assign/propagate a per-request id for log correlation.
+
+    Honours an incoming ``X-Request-Id`` (so a fronting proxy or the Flutter
+    app can trace a request end-to-end); otherwise generates one. The id is
+    bound to the json_logging contextvar for the duration of the request so
+    every log line emitted by any handler carries it, and echoed back on the
+    response as ``X-Request-Id`` for client-side correlation.
+    """
 
     async def dispatch(self, request, call_next):
         incoming = request.headers.get("x-request-id", "").strip()
@@ -328,6 +358,8 @@ def get_groups(
         pattern="^(portal|manual|all)$",
     ),
 ):
+    # Groups change slowly — let caches hold them for a minute. The source
+    # filter is part of the response identity, so vary the cache by it.
     response.headers["Cache-Control"] = "public, max-age=60"
     response.headers["Vary"] = "source"
     return {"groups": list_groups(source_type=source)}
@@ -421,6 +453,12 @@ def get_schedule(
     )
 
     if not items:
+        # 503 (Retry-After) — not 404 — whenever a sync is in flight and there
+        # is nothing to show yet. This applies to BOTH the initial sync after
+        # startup and a forced re-sync triggered by an operator. Returning
+        # 404 here would let the client cache "not found" for the duration of
+        # the response's Cache-Control (5 min) — the wrong signal during an
+        # active rebuild.
         if _sync_running.is_set():
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -429,6 +467,7 @@ def get_schedule(
             )
         raise HTTPException(status_code=404, detail="Розклад не знайдено")
 
+    # A specific schedule is stable for the day — let CDN/proxies cache it.
     response.headers["Cache-Control"] = "public, max-age=300"
     return {"items": items}
 
@@ -448,7 +487,18 @@ async def parse_pdf_for_self(
 ):
     """Розібрати PDF-розклад *без збереження* — для студента, який отримав файл
     у чаті Telegram від куратора й хоче завантажити його лише на свій телефон.
+
+    На відміну від ``/admin/upload`` цей ендпоінт:
+      * публічний (без ``X-Sync-Token``) — він нічого не змінює на сервері,
+        розібрані пари повертаються прямо у відповідь;
+      * нічого не пише в базу й не запускає backup;
+      * повертає пари в тій самій структурі, що й ``GET /api/v1/schedule``
+        (``{"items": [...]}``), тож застосунок кладе їх у той самий
+        SharedPreferences-кеш, з якого вже читає екран розкладу.
+
+    Необов'язковий ``group`` фільтрує результат до однієї групи.
     """
+    # --- валідація розширення та розміру (дзеркало /admin/upload) -----------
     original_name = (file.filename or "schedule.pdf").strip()
     lower = original_name.lower()
     if not any(lower.endswith(ext) for ext in ALLOWED_UPLOAD_EXTS):
@@ -468,12 +518,15 @@ async def parse_pdf_for_self(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             detail=f"Файл занадто великий (макс. {MAX_UPLOAD_BYTES // (1024*1024)} МБ)",
         )
+    # Відкинути все, що не пахне PDF, навіть із розширенням .pdf —
+    # перейменований .exe чи .png впаде в pdfplumber з незрозумілою помилкою.
     if not raw[:8].startswith(b"%PDF-"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Файл не є коректним PDF (відсутній заголовок %PDF-)",
         )
 
+    # --- розбір у пам'яті, без запису на диск і в базу ---------------------
     try:
         bundle = parse_schedule_pdf_detailed(io.BytesIO(raw), filename=original_name)
     except Exception as exc:
@@ -486,15 +539,14 @@ async def parse_pdf_for_self(
     all_lessons = sanitize_lessons(bundle.get("lessons") or [])
     warnings = bundle.get("warnings") or []
     if not all_lessons:
-        diagnostic = next(
-            (w.get("reason") for w in warnings if not w.get("date")), None
-        )
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=diagnostic
-            or "У файлі не знайдено жодної пари. Перевірте, що це розклад, а не графік навчального процесу.",
+            detail="У файлі не знайдено жодної пари. Перевірте, що це розклад, "
+            "а не графік навчального процесу.",
         )
 
+    # Групи з повного (не відфільтрованого) розбору — щоб студент бачив, які
+    # групи є у файлі, навіть якщо його фільтр нічого не дав.
     groups_found = sorted({it.get("group") for it in all_lessons if it.get("group")})
 
     clean_group = _normalize_query_text(group)
@@ -513,10 +565,13 @@ async def parse_pdf_for_self(
         content={
             "items": items,
             "warnings_count": len(warnings),
-            "warnings": [w.get("reason") for w in warnings],
             "groups": groups_found,
             "original_name": original_name,
+            # None when the schedule is current/future; a Ukrainian warning
+            # string when the newest date is >30 days old (likely an old PDF).
             "staleness_warning": stale_lesson_warning(all_lessons),
+            # "active" (covers current/future dates) or "archive" (all past) —
+            # drives the badge on the «Додати файл» PDF cards.
             "date_status": pdf_date_status(all_lessons),
         },
     )
@@ -530,7 +585,14 @@ def get_widget(
     *,
     response: Response,
 ):
-    """Tiny "next lesson" payload for the Android home-screen widget."""
+    """Tiny "next lesson" payload for the Android home-screen widget.
+
+    Returns at most one lesson (the chronologically next upcoming one in Kyiv
+    time) with a small fixed shape so the RemoteViews layout can render it
+    without the full schedule. Cache-Control is short (60s) so the widget's
+    periodic refresh sees a fresh "next" lesson soon after the previous one
+    ends. The widget polls this directly over HTTPS; no auth, group id only.
+    """
     clean_group = _normalize_query_text(group)
     if not clean_group:
         raise HTTPException(status_code=400, detail="Групу не вказано")
@@ -539,6 +601,24 @@ def get_widget(
     payload = build_widget_payload(items)
     response.headers["Cache-Control"] = "public, max-age=60"
     return payload
+
+
+def _escape_ics(value: str) -> str:
+    """Escape a string for an iCalendar property value (RFC 5545 §3.3.11)."""
+    if not value:
+        return ""
+    return (
+        value.replace("\\", "\\\\")
+        .replace(";", "\\;")
+        .replace(",", "\\,")
+        .replace("\n", "\\n")
+        .replace("\r", "")
+    )
+
+
+# iCalendar timestamps are emitted as UTC (Z) via tzutil.to_ics_utc, which
+# localizes naive Kyiv wallclock to Europe/Kyiv first so DST (UTC+2 winter /
+# UTC+3 summer) is applied correctly — a fixed -2h would be wrong in summer.
 
 
 @app.get("/api/v1/schedule.ics")
@@ -554,7 +634,16 @@ def get_schedule_ics(
         pattern="^(portal|manual|all)$",
     ),
 ):
-    """Return the schedule as an RFC 5545 iCalendar (.ics) feed."""
+    """Return the schedule as an RFC 5545 iCalendar (.ics) feed.
+
+    A calendar client (Google Calendar, Apple Calendar, Outlook) can
+    subscribe to this URL once and refresh automatically. Times are UTC
+    (Z), derived from Kyiv wallclock, so they land correctly on a device
+    in any timezone.
+
+    Content-Type is text/calendar; charset=utf-8 so browsers offer
+    "Add to calendar" instead of rendering the file as text.
+    """
     clean_group = _normalize_query_text(group)
     clean_teacher = _normalize_query_text(teacher)
     clean_date = _normalize_query_text(date)
@@ -581,7 +670,8 @@ def get_schedule_ics(
             )
         raise HTTPException(status_code=404, detail="Розклад не знайдено")
 
-    items.sort(key=_ics_sort_key)
+    # Sort by date then lesson_number so the feed reads chronologically.
+    items.sort(key=lambda it: (it.get("date", ""), it.get("lesson_number", 0)))
 
     stamp = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     lines: list[str] = [
@@ -592,9 +682,51 @@ def get_schedule_ics(
         "METHOD:PUBLISH",
     ]
     for it in items:
-        lines += build_vevent(it, clean_group=clean_group, stamp=stamp)
+        d_raw = (it.get("date") or "").strip()
+        ts = (it.get("time_start") or "").strip()
+        te = (it.get("time_end") or "").strip()
+        try:
+            d_obj = datetime.strptime(d_raw, "%d.%m.%Y")
+        except ValueError:
+            continue
+        try:
+            sh, sm = map(int, ts.split(":"))
+            eh, em = map(int, te.split(":"))
+        except (ValueError, AttributeError):
+            continue
+        start = d_obj.replace(hour=sh, minute=sm)
+        end = d_obj.replace(hour=eh, minute=em)
+        subject = it.get("subject") or "Пара"
+        ltype = (it.get("lesson_type") or "").strip()
+        room = (it.get("room") or "").strip()
+        teacher_name = (it.get("teacher") or "").strip()
+        group_name = (it.get("group_name") or clean_group or "").strip()
+        lnum = it.get("lesson_number")
+        type_suffix = f" ({ltype})" if ltype else ""
+        desc_parts = [p for p in [
+            f"Викладач: {teacher_name}" if teacher_name else "",
+            f"Аудиторія: {room}" if room else "",
+            f"Група: {group_name}" if group_name else "",
+        ] if p]
+        lines += [
+            "BEGIN:VEVENT",
+            f"UID:ukrduzt-{d_raw}-{lnum}-{group_name}@ukrduzt",
+            f"DTSTAMP:{stamp}",
+            f"DTSTART:{to_ics_utc(start)}",
+            f"DTEND:{to_ics_utc(end)}",
+            f"SUMMARY:{_escape_ics(subject)}{type_suffix}",
+            f"LOCATION:{_escape_ics(room)}",
+            f"DESCRIPTION:{_escape_ics(' / '.join(desc_parts))}",
+            "END:VEVENT",
+        ]
     lines.append("END:VCALENDAR")
 
+    # Return a PlainTextResponse with the canonical iCalendar media type.
+    # Setting Content-Type via response.headers after PlainTextResponse builds
+    # the body does NOT replace the type — Starlette merges same-name headers,
+    # so the client saw "text/plain; charset=utf-8, text/calendar; charset=utf-8"
+    # with text/plain as the primary media type, which real calendar clients
+    # may not recognize. Passing media_type here sets it cleanly.
     return PlainTextResponse(
         "\r\n".join(lines),
         media_type="text/calendar; charset=utf-8",
@@ -620,7 +752,13 @@ def trigger_sync(
     force: bool = Query(False, description="Примусово перепарсити всі файли"),
     x_sync_token: str | None = Header(default=None, alias="X-Sync-Token"),
 ):
-    """Trigger a sync. ``force=True`` re-parses even unchanged files."""
+    """Trigger a sync. ``force=True`` re-parses even unchanged files.
+
+    The endpoint is open by default for local development. In production,
+    set the ``SYNC_TOKEN`` env var: when set, the request must carry
+    ``X-Sync-Token: <value>`` or it gets 403. This stops random visitors from
+    triggering a full re-parse and burning the free Render plan.
+    """
     if force and SYNC_TOKEN:
         provided = (x_sync_token or "").strip()
         if not provided or provided != SYNC_TOKEN:
@@ -641,6 +779,8 @@ def trigger_sync(
 
     started = _start_sync(force=force)
     if not started:
+        # _start_sync returned False — extremely tight race with another
+        # request that set the Event a few microseconds earlier.
         return JSONResponse(
             status_code=status.HTTP_202_ACCEPTED,
             content={
@@ -660,12 +800,29 @@ def trigger_sync(
     )
 
 
+# ---------------------------------------------------------------------------
+# Manual schedule upload — "the curator sent a different schedule"
+# ---------------------------------------------------------------------------
+# The portal sometimes disagrees with what a group's curator actually sends
+# out. This lets a trusted user upload that PDF; its rows are tagged
+# source_type='manual' and override the portal rows for the same
+# (date, group, lesson_number) in query_lessons. The endpoints reuse the
+# SYNC_TOKEN gate so a random visitor can't poison the database.
+
+# Hard cap on upload size — schedule PDFs are well under this, and the cap
+# stops a malicious upload from OOMing the parser.
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MB
 ALLOWED_UPLOAD_EXTS = {".pdf"}
 
 
 def _require_sync_token(token: str | None) -> None:
-    """Reject the request if SYNC_TOKEN is set and the provided token is wrong."""
+    """Reject the request if SYNC_TOKEN is set and the provided token is wrong.
+
+    Upload mutates the DB, so we gate it the same way as a forced sync: if the
+    operator set SYNC_TOKEN, the request must carry a matching X-Sync-Token.
+    Without this, any visitor could push a bogus PDF and shadow the real
+    schedule for every group it touches.
+    """
     if not SYNC_TOKEN:
         return
     provided = (token or "").strip()
@@ -687,9 +844,19 @@ async def upload_manual_schedule(
     ),
     x_sync_token: str | None = Header(default=None, alias="X-Sync-Token"),
 ):
-    """Parse and persist a curator-uploaded schedule PDF."""
+    """Parse and persist a curator-uploaded schedule PDF.
+
+    The uploaded file is parsed in-memory (no temp file on disk) and stored as
+    source_type='manual'. Its rows override the portal's for the same
+    (date, group, lesson_number). Re-uploading a file with the same content is
+    safe — it creates a new manual entry (idempotent at the lesson level via
+    the source_url key).
+
+    Requires ``X-Sync-Token`` when ``SYNC_TOKEN`` is configured.
+    """
     _require_sync_token(x_sync_token)
 
+    # --- validate extension & size ----------------------------------------
     original_name = (file.filename or "manual.pdf").strip()
     lower = original_name.lower()
     if not any(lower.endswith(ext) for ext in ALLOWED_UPLOAD_EXTS):
@@ -709,12 +876,15 @@ async def upload_manual_schedule(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             detail=f"Файл занадто великий (макс. {MAX_UPLOAD_BYTES // (1024*1024)} МБ)",
         )
+    # Reject anything that doesn't smell like a PDF, even with a .pdf name —
+    # a renamed .exe or .png would crash pdfplumber with a confusing error.
     if not raw[:8].startswith(b"%PDF-"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Файл не є коректним PDF (відсутній заголовок %PDF-)",
         )
 
+    # --- parse in memory --------------------------------------------------
     try:
         bundle = parse_schedule_pdf_detailed(io.BytesIO(raw), filename=original_name)
     except Exception as exc:
@@ -727,13 +897,9 @@ async def upload_manual_schedule(
     lessons = sanitize_lessons(bundle.get("lessons") or [])
     warnings = bundle.get("warnings") or []
     if not lessons:
-        diagnostic = next(
-            (w.get("reason") for w in warnings if not w.get("date")), None
-        )
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=diagnostic
-            or "У файлі не знайдено жодної пари. Перевірте, що це розклад, а не графік навчального процесу.",
+            detail="У файлі не знайдено жодної пари. Перевірте, що це розклад, а не графік навчального процесу.",
         )
 
     file_hash = sha256_bytes(raw)
@@ -752,6 +918,9 @@ async def upload_manual_schedule(
             detail=f"Помилка збереження: {exc}",
         ) from exc
 
+    # A manual upload is the single most precious write (the curator is the
+    # only source for it), so snapshot the DB right away — don't wait for the
+    # next periodic sync. No-op when the bucket is unconfigured.
     backup.backup_database(reason="manual")
 
     return JSONResponse(
@@ -762,7 +931,6 @@ async def upload_manual_schedule(
             "source_url": result["source_url"],
             "lessons_added": result["lessons"],
             "warnings_count": len(warnings),
-            "warnings": [w.get("reason") for w in warnings],
             "original_name": original_name,
             "note": note,
         },
@@ -771,7 +939,10 @@ async def upload_manual_schedule(
 
 @app.get("/api/v1/admin/uploads")
 def list_uploads(x_sync_token: str | None = Header(default=None, alias="X-Sync-Token")):
-    """List all manually-uploaded schedule files (newest first)."""
+    """List all manually-uploaded schedule files (newest first).
+
+    Requires ``X-Sync-Token`` when ``SYNC_TOKEN`` is configured.
+    """
     _require_sync_token(x_sync_token)
     return {"uploads": list_manual_files()}
 
@@ -781,7 +952,12 @@ def remove_upload(
     manual_id: int,
     x_sync_token: str | None = Header(default=None, alias="X-Sync-Token"),
 ):
-    """Delete a manual upload and all its lessons."""
+    """Delete a manual upload and all its lessons.
+
+    Removing a manual file un-shadows the portal rows for the same
+    (date, group, lesson_number): the portal schedule becomes authoritative
+    again for those pairs. Requires ``X-Sync-Token`` when ``SYNC_TOKEN`` is set.
+    """
     _require_sync_token(x_sync_token)
     deleted = delete_manual_file(manual_id)
     if not deleted:

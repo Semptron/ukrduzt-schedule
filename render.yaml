@@ -2,12 +2,7 @@
 # dockerfilePath and dockerContext are relative to rootDir.
 services:
   - type: web
-    # Name matches the live service on Render (https://ukrduzt-schedule.onrender.com)
-    # so a future blueprint-sync creates the same service rather than a second one
-    # named "...-api". The Flutter app's default API URL in flutter/api_config.dart
-    # points at this exact host, so keeping them aligned is what makes the app
-    # reach the API out of the box.
-    name: ukrduzt-schedule
+    name: ukrduzt-schedule-api
     runtime: docker
     rootDir: backend
     dockerfilePath: ./Dockerfile

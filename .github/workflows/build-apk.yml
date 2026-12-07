@@ -15,7 +15,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
@@ -25,53 +25,41 @@ jobs:
         uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.50.2'
+          flutter-version: '3.38.0'
           cache: true
 
       - name: Cache Gradle and pub
-        uses: actions/cache@v6
+        uses: actions/cache@v5
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
             ukrduzt_app/.dart_tool
             ukrduzt_app/build
-          key: ${{ runner.os }}-gradle-pub-v23-${{ hashFiles('.github/workflows/build-apk.yml', 'flutter/**', '**/pubspec.yaml') }}
+          key: ${{ runner.os }}-gradle-pub-v11-${{ hashFiles('.github/workflows/build-apk.yml', 'flutter/**', '**/pubspec.yaml') }}
           restore-keys: |
-            ${{ runner.os }}-gradle-pub-v23-
+            ${{ runner.os }}-gradle-pub-v11-
 
       - name: Create Flutter project and copy app files
         run: |
           set -e
           rm -rf ukrduzt_app
-          flutter create --org ua.edu.kart.schedule --project-name ukrduzt_schedule ukrduzt_app
+          flutter create --org ua.edu.kart.schedule ukrduzt_app
           rm -rf ukrduzt_app/test/*
           rm -rf ukrduzt_app/lib/*
           for f in flutter/*.dart; do
-            [ -e "$f" ] && cp "$f" ukrduzt_app/lib/
+            cp "$f" ukrduzt_app/lib/
           done
           mkdir -p ukrduzt_app/test
-          if [ -d flutter/test ] && [ "$(ls -A flutter/test 2>/dev/null)" ]; then
-            cp -r flutter/test/. ukrduzt_app/test/
-          fi
-
-          PKG_NAME=$(python3 - <<'PY'
-          import re
-          from pathlib import Path
-          p = Path("flutter/pubspec.yaml")
-          m = re.search(r"^name:\s*([A-Za-z0-9_]+)", p.read_text(encoding="utf-8"), re.M) if p.exists() else None
-          print(m.group(1) if m else "ukrduzt_schedule")
-          PY
-          )
-
-          cat > ukrduzt_app/test/app_smoke_test.dart <<EOF
+          cp -r flutter/test/. ukrduzt_app/test/
+          cat > ukrduzt_app/test/app_smoke_test.dart <<'EOF'
           import 'package:flutter_test/flutter_test.dart';
-          import 'package:${PKG_NAME}/main.dart';
+          import 'package:ukrduzt_app/main.dart';
 
           void main() {
             testWidgets('App widget builds without crashing', (WidgetTester tester) async {
@@ -86,8 +74,11 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import re
 
+          # flutter/pubspec.yaml is the single source of truth for runtime
+          # dependencies. Parse its top-level "dependencies:" block and merge
+          # every entry into the pubspec that "flutter create" generated,
+          # skipping any name that already exists (e.g. cupertino_icons).
           pubspec = Path("ukrduzt_app/pubspec.yaml")
           source = Path("flutter/pubspec.yaml")
 
@@ -96,13 +87,10 @@ jobs:
 
           if source.exists():
               src = source.read_text(encoding="utf-8")
-              m_name = re.search(r"^name:\s*([A-Za-z0-9_]+)", src, re.M)
-              if m_name:
-                  pkg = m_name.group(1)
-                  text = re.sub(r"^name:\s*[A-Za-z0-9_]+", f"name: {pkg}", text, count=1, flags=re.M)
-
               in_deps = False
               for line in src.splitlines():
+                  # A non-indented, non-blank line is a top-level key: it
+                  # opens/closes the dependencies section.
                   if line and not line.startswith((" ", "\t")):
                       in_deps = line.startswith("dependencies:")
                       continue
@@ -224,86 +212,94 @@ jobs:
               manifest.write_text(text, encoding="utf-8")
           PY
 
-      - name: Configure Android SDK 37 (compile) / 36 (target), namespace, and WorkManager in app/build.gradle
+      - name: Configure Android SDK 35, namespace, and WorkManager in app/build.gradle
         run: |
           python3 - <<'PY'
           import re
           from pathlib import Path
 
-          COMPILE_SDK = "37"
-          TARGET_SDK = "36"
-
           android_dir = Path("ukrduzt_app/android")
           app_gradle = android_dir / "app/build.gradle"
-          app_gradle_kts = android_dir / "app/build.gradle.kts"
-
-          if not app_gradle.exists() and app_gradle_kts.exists():
-              app_gradle = app_gradle_kts
-
-          if not app_gradle.exists():
-              raise FileNotFoundError(f"Neither build.gradle nor build.gradle.kts found in {android_dir / 'app'}")
-
-          is_kts = app_gradle.suffix == ".kts"
           gradle = app_gradle.read_text(encoding="utf-8")
 
-          gradle = re.sub(r"(\bcompileSdk\s*=\s*)[^\r\n]+", rf"\g<1>{COMPILE_SDK}", gradle)
-          gradle = re.sub(r"(\bcompileSdkVersion\s*(?:=\s*)?)[^\r\n]+", rf"\g<1>{COMPILE_SDK}", gradle)
-          gradle = re.sub(r"(\btargetSdk\s*=\s*)[^\r\n]+", rf"\g<1>{TARGET_SDK}", gradle)
-          gradle = re.sub(r"(\btargetSdkVersion\s*(?:=\s*)?)[^\r\n]+", rf"\g<1>{TARGET_SDK}", gradle)
+          # 1. Force compileSdk and targetSdk to 35 across all assignment/property styles
+          gradle = re.sub(r"(\bcompileSdk\s*=\s*)[^\r\n]+", r"\g<1>35", gradle)
+          gradle = re.sub(r"(\bcompileSdkVersion\s+)[^\r\n]+", r"\g<1>35", gradle)
+          gradle = re.sub(r"(\btargetSdk\s*=\s*)[^\r\n]+", r"\g<1>35", gradle)
+          gradle = re.sub(r"(\btargetSdkVersion\s+)[^\r\n]+", r"\g<1>35", gradle)
 
-          ns_expr = 'namespace = "ua.edu.kart.schedule"' if is_kts else 'namespace "ua.edu.kart.schedule"'
+          # 2. Ensure namespace is ua.edu.kart.schedule inside android { ... }
           if re.search(r'\bnamespace\s*[=\s]+["\'][^"\']+["\']', gradle):
-              gradle = re.sub(r'\bnamespace\s*[=\s]+["\'][^"\']+["\']', ns_expr, gradle, count=1)
+              gradle = re.sub(
+                  r'\bnamespace\s*[=\s]+["\'][^"\']+["\']',
+                  'namespace "ua.edu.kart.schedule"',
+                  gradle,
+                  count=1,
+              )
           else:
-              gradle = re.sub(r"(android\s*\{)", r"\1\n    " + ns_expr, gradle, count=1)
+              gradle = re.sub(
+                  r"(android\s*\{)",
+                  r'\1\n    namespace "ua.edu.kart.schedule"',
+                  gradle,
+                  count=1,
+              )
 
-          work_dep = (
-              '    implementation("androidx.work:work-runtime-ktx:2.10.0")'
-              if is_kts
-              else "    implementation 'androidx.work:work-runtime-ktx:2.10.0'"
-          )
+          # 3. Ensure androidx.work:work-runtime-ktx is present
+          work_dep = "    implementation 'androidx.work:work-runtime-ktx:2.9.1'"
           if "work-runtime-ktx" not in gradle:
-              gradle = re.sub(r"(dependencies\s*\{)", r"\1\n" + work_dep, gradle, count=1)
-
-          desugar_dep = (
-              '    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")'
-              if is_kts
-              else "    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'"
-          )
-          if "desugar_jdk_libs" not in gradle:
-              gradle = re.sub(r"(dependencies\s*\{)", r"\1\n" + desugar_dep, gradle, count=1)
-
-          if "coreLibraryDesugaringEnabled" not in gradle:
-              if is_kts:
+              if re.search(r"dependencies\s*\{", gradle):
                   gradle = re.sub(
-                      r"(compileOptions\s*\{)",
-                      r"\1\n        isCoreLibraryDesugaringEnabled = true",
+                      r"(dependencies\s*\{)",
+                      r"\1\n" + work_dep,
                       gradle,
                       count=1,
                   )
               else:
-                  gradle = re.sub(
-                      r"(compileOptions\s*\{)",
-                      r"\1\n        coreLibraryDesugaringEnabled true",
-                      gradle,
-                      count=1,
-                  )
+                  gradle += "\ndependencies {\n" + work_dep + "\n}\n"
 
           app_gradle.write_text(gradle, encoding="utf-8")
 
+          # 4. Also align gradle.properties if compileSdk/targetSdk properties exist there
           gradle_props = android_dir / "gradle.properties"
-          gptxt = gradle_props.read_text(encoding="utf-8") if gradle_props.exists() else ""
-          for key, val in (
-              ("android.compileSdk", COMPILE_SDK),
-              ("android.targetSdk", TARGET_SDK),
-              ("flutter.compileSdkVersion", COMPILE_SDK),
-              ("flutter.targetSdkVersion", TARGET_SDK),
-          ):
-              if re.search(rf"^{re.escape(key)}\s*=", gptxt, flags=re.M):
-                  gptxt = re.sub(rf"^{re.escape(key)}\s*=.*$", f"{key}={val}", gptxt, flags=re.M)
+          if gradle_props.exists():
+              gptxt = gradle_props.read_text(encoding="utf-8")
+              gptxt = re.sub(r"^(\s*android\.compileSdk\s*=\s*)\d+", r"\g<1>35", gptxt, flags=re.M)
+              gptxt = re.sub(r"^(\s*android\.targetSdk\s*=\s*)\d+", r"\g<1>35", gptxt, flags=re.M)
+              gradle_props.write_text(gptxt, encoding="utf-8")
+
+          # 5. Subprojects fallback for Android SDK 35
+          root_gradle = android_dir / "build.gradle"
+          rtext = root_gradle.read_text(encoding="utf-8")
+          fallback = '''
+          subprojects { sub ->
+              sub.plugins.withId("com.android.library") {
+                  def androidExt = sub.extensions.findByName("android")
+                  if (androidExt != null) {
+                      if (!androidExt.hasProperty("compileSdkVersion") || androidExt.compileSdkVersion == null) {
+                          androidExt.compileSdkVersion = 35
+                      }
+                      if (!androidExt.ext.has("flutter")) {
+                          androidExt.ext.set("flutter", [
+                              compileSdkVersion: 35,
+                              minSdkVersion: 21,
+                              targetSdkVersion: 35,
+                              ndkVersion: ""
+                          ])
+                      }
+                  }
+              }
+          }
+          '''.strip()
+          if 'sub.plugins.withId("com.android.library")' not in rtext:
+              marker = 'tasks.register("clean", Delete)'
+              if marker in rtext:
+                  rtext = rtext.replace(marker, fallback + "\n\n" + marker, 1)
               else:
-                  gptxt += f"\n{key}={val}\n"
-          gradle_props.write_text(gptxt, encoding="utf-8")
+                  rtext += "\n" + fallback + "\n"
+              root_gradle.write_text(rtext, encoding="utf-8")
+
+          print("=== VERIFIED app/build.gradle ===")
+          print(app_gradle.read_text(encoding="utf-8"))
           PY
 
       - name: Decode signing keystore and configure Gradle
@@ -339,11 +335,6 @@ jobs:
           import re
 
           gradle = Path("ukrduzt_app/android/app/build.gradle")
-          gradle_kts = Path("ukrduzt_app/android/app/build.gradle.kts")
-          if not gradle.exists() and gradle_kts.exists():
-              print("build.gradle.kts detected; skipping Groovy signing patch.")
-              raise SystemExit(0)
-
           if not gradle.exists():
               raise FileNotFoundError("build.gradle not found")
 
@@ -425,62 +416,12 @@ jobs:
           gradle.write_text(text, encoding="utf-8")
           PY
 
-      - name: Install packages
+      - name: Install packages, analyze and test
         working-directory: ukrduzt_app
         run: |
           set -e
           flutter pub get
-
-      - name: Upgrade Gradle to 9.5.0
-        working-directory: ukrduzt_app
-        run: |
-          sed -i 's|distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-9.5.0-bin.zip|' android/gradle/wrapper/gradle-wrapper.properties
-
-      - name: Force compileSdk 37 and fix flutter references in plugin Android Gradle files
-        run: |
-          set -e
-          python3 - <<'PY'
-          import re
-          from pathlib import Path
-
-          COMPILE_SDK = "37"
-          TARGET_SDK = "36"
-          MIN_SDK = "24"
-          NDK_VERSION = '"28.2.13676358"'
-
-          roots = [
-              Path.home() / ".pub-cache",
-              Path("ukrduzt_app"),
-          ]
-          patterns = ("**/android/build.gradle", "**/android/build.gradle.kts")
-          for root in roots:
-              if not root.exists():
-                  continue
-              for pattern in patterns:
-                  for path in root.glob(pattern):
-                      text = path.read_text(encoding="utf-8", errors="ignore")
-                      orig = text
-
-                      text = re.sub(r"flutter\.compileSdkVersion", COMPILE_SDK, text)
-                      text = re.sub(r"flutter\.targetSdkVersion", TARGET_SDK, text)
-                      text = re.sub(r"flutter\.ndkVersion", NDK_VERSION, text)
-                      text = re.sub(r"flutter\.minSdkVersion", MIN_SDK, text)
-                      text = re.sub(r"flutter\.versionCode", "1", text)
-                      text = re.sub(r"flutter\.versionName", '"1.0"', text)
-
-                      text = re.sub(r"compileSdkVersion\s*\d+", f"compileSdkVersion {COMPILE_SDK}", text)
-                      text = re.sub(r"\bcompileSdk\s*=\s*\d+", f"compileSdk = {COMPILE_SDK}", text)
-                      text = re.sub(r"\bcompileSdk\s+\d+", f"compileSdk {COMPILE_SDK}", text)
-
-                      if text != orig:
-                          path.write_text(text, encoding="utf-8")
-          PY
-
-      - name: Analyze and test
-        working-directory: ukrduzt_app
-        run: |
-          set -e
-          flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter analyze --no-fatal-infos
           flutter test
 
       - name: Build release APK (split per ABI)
@@ -523,43 +464,18 @@ jobs:
           apks=("$out_dir"/app-*-release.apk)
           if [ "${#apks[@]}" -eq 0 ]; then
             echo "No release APK files found in $out_dir"
+            ls -la "$out_dir" || true
             exit 1
           fi
           for apk in "${apks[@]}"; do
             abi=$(basename "$apk" | sed -E 's/^app-(.+)-release\.apk$/\1/')
             mv "$apk" "$out_dir/ukrduzt-${short}-${abi}.apk"
           done
+          ls -la "$out_dir"/ukrduzt-*.apk
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v7
         with:
           name: ukrduzt-schedule-apk-${{ github.sha }}
           path: ukrduzt_app/build/app/outputs/flutter-apk/ukrduzt-*.apk
-          if-no-files-found: error
-
-      - name: Build debug APK (no R8 — crash bisection)
-        working-directory: ukrduzt_app
-        env:
-          API_BASE_URL: ${{ secrets.API_BASE_URL }}
-        run: |
-          set -e
-          dart_define=""
-          if [ -n "$API_BASE_URL" ]; then
-            dart_define="--dart-define=API_BASE_URL=$API_BASE_URL"
-          fi
-          flutter build apk --debug $dart_define 2>&1 | tee debug_build.log
-          short="${{ github.sha }}"
-          short="${short:0:7}"
-          out_dir="build/app/outputs/flutter-apk"
-          if [ ! -f "$out_dir/app-debug.apk" ]; then
-            echo "Debug APK not found in $out_dir"
-            exit 1
-          fi
-          mv "$out_dir/app-debug.apk" "$out_dir/ukrduzt-${short}-debug.apk"
-
-      - name: Upload debug APK artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: ukrduzt-schedule-debug-apk-${{ github.sha }}
-          path: ukrduzt_app/build/app/outputs/flutter-apk/ukrduzt-*-debug*.apk
           if-no-files-found: error

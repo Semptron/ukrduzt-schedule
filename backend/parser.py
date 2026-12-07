@@ -13,6 +13,7 @@ file object (``BytesIO``). When given a file object the caller must pass a
 
 Public API:
   parse_schedule_pdf_detailed(source, filename=None) -> {lessons, warnings}
+  parse_schedule_pdf(source, filename=None) -> list[dict]
   BELLS, clean_cell, detect_lesson_number, parse_cell_to_lesson, ...
 """
 
@@ -337,9 +338,7 @@ def _normalize_lesson_type(raw: str | None) -> str | None:
     for key, val in mapping.items():
         if t == key or t.startswith(key):
             return val
-    # "конс" is already handled by the mapping above; only "екз"/"экз"
-    # reach here and need the trailing dot appended.
-    if t in ("екз", "экз") and not t.endswith("."):
+    if t in ("конс", "екз", "экз") and not t.endswith("."):
         return t + "."
     return t
 
@@ -832,7 +831,6 @@ def parse_schedule_pdf_detailed(source, filename: str | None = None) -> dict:
     results = []
     warnings = []
     fallback_year = _extract_year_from_filename(name_hint)
-    total_text_chars = 0
 
     with pdfplumber.open(pdf_source) as pdf:
         for page in pdf.pages:
@@ -841,10 +839,6 @@ def parse_schedule_pdf_detailed(source, filename: str | None = None) -> dict:
                 years = re.findall(r"\b(202[4-9]|203\d)\b", page_txt)
                 if years:
                     fallback_year = years[-1]
-
-            # Count extractable characters to diagnose image-only/scanned PDFs
-            # later (a scan has no text layer → page.chars is empty).
-            total_text_chars += len(page.chars)
 
             tables = page.find_tables() or []
             if not tables:
@@ -888,41 +882,11 @@ def parse_schedule_pdf_detailed(source, filename: str | None = None) -> dict:
 
     deduped.sort(key=_sort_key)
 
-    if not deduped:
-        # Diagnose WHY nothing was recognized so the curator isn't left
-        # guessing. A scanned/image PDF has no text layer (≈0 chars); a text
-        # PDF with no recognized tables/lessons is a non-standard layout.
-        if total_text_chars < 50:
-            warnings.append(
-                ParseWarning(
-                    date=None,
-                    lesson_number=None,
-                    group=None,
-                    reason=(
-                        "У PDF немає текстового шару — це, ймовірно, скан або "
-                        "зображення. Пари не розпізнано; потрібен OCR або "
-                        "текстовий PDF-розклад."
-                    ),
-                    raw="",
-                )
-            )
-        else:
-            warnings.append(
-                ParseWarning(
-                    date=None,
-                    lesson_number=None,
-                    group=None,
-                    reason=(
-                        f"Текст знайдено ({total_text_chars} символів), але "
-                        "таблиць і пар не розпізнано — нестандартний формат. "
-                        "Перевірте, що це PDF-розклад УкрДУЗТ, а не графік "
-                        "навчального процесу."
-                    ),
-                    raw="",
-                )
-            )
-
     return {
         "lessons": [asdict(r) for r in deduped],
         "warnings": [asdict(w) for w in warnings],
     }
+
+
+def parse_schedule_pdf(source, filename: str | None = None) -> list:
+    return parse_schedule_pdf_detailed(source, filename=filename)["lessons"]

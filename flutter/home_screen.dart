@@ -42,6 +42,12 @@ const Color _kGold = Color(0xFFD4AF37);
 // читає кеш при старті та офлайн. **Тримати синхронно.**
 const String _kScheduleCacheKeyPrefix = 'ukrduzt_schedule_cache_';
 
+String _hhMm(DateTime dt) {
+  final h = dt.hour.toString().padLeft(2, '0');
+  final m = dt.minute.toString().padLeft(2, '0');
+  return '$h:$m';
+}
+
 String _formatDdMmYyyy(DateTime dt) {
   final d = dt.day.toString().padLeft(2, '0');
   final m = dt.month.toString().padLeft(2, '0');
@@ -233,19 +239,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   DateTime _lessonStartDt(LessonModel l) {
     final t = kyivToday();
     final min = _hhMmToMinutes(l.timeStart);
-    // UTC-tagged so the underlying instant matches kyivNow(), which is also a
-    // UTC-tagged DateTime whose value is the Kyiv wallclock (realUtc + offset).
-    // DateTime(...) here would be LOCAL-tagged and compare wrong by the device
-    // offset on any device whose zone ≠ UTC — the "live now" / "next" detection
-    // would drift by the local UTC offset. Mirrors schedule_screen's
-    // _parseLessonDateTime (also UTC-tagged) so both screens agree.
-    return DateTime.utc(t.year, t.month, t.day, min ~/ 60, min % 60);
+    return DateTime(t.year, t.month, t.day, min ~/ 60, min % 60);
   }
 
   DateTime _lessonEndDt(LessonModel l) {
     final t = kyivToday();
     final min = _hhMmToMinutes(l.timeEnd);
-    return DateTime.utc(t.year, t.month, t.day, min ~/ 60, min % 60);
+    return DateTime(t.year, t.month, t.day, min ~/ 60, min % 60);
   }
 
   /// Поточна (йдеться) або найближча наступна пара сьогодні. null, якщо усі
@@ -370,8 +370,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
     try {
-      await SharePlus.instance
-          .share(ShareParams(text: _formatTodayForShare(day)));
+      await Share.share(_formatTodayForShare(day));
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -401,7 +400,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _editReminder() async {
     final prefs = await SharedPreferences.getInstance();
-    if (!mounted) return;
     var value = _reminderMinutes;
     final result = await showModalBottomSheet<int>(
       context: context,

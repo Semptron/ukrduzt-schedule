@@ -1,3 +1,10 @@
+// Unit tests for the schedule-source toggle added for the "Розділ 1 портал /
+// Розділ 2 офлайн" feature.
+//
+// These cover the pure helpers in api_config.dart (the enum + its query-string
+// mapping) and the prefs-key constant the two screens share. The CI copies
+// this file into ukrduzt_app/test/.
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ukrduzt_app/api_config.dart';
 import 'package:ukrduzt_app/schedule_screen.dart' show kScheduleSourcePrefsKey;
@@ -26,6 +33,8 @@ void main() {
     });
 
     test('names are stable for prefs persistence', () {
+      // The prefs key stores `source.name`; renaming an enum value would break
+      // stored settings, so lock the names here.
       expect(ScheduleSource.portal.name, 'portal');
       expect(ScheduleSource.manual.name, 'manual');
       expect(ScheduleSource.all.name, 'all');
@@ -39,6 +48,8 @@ void main() {
   });
 
   group('URL building', () {
+    // A tiny sanity check that the query string the screens assemble is
+    // well-formed: `&source=<value>` appended to the base schedule URL.
     test('portal source yields a parseable schedule URL', () {
       final url = Uri.parse(
         'https://example.test/api/v1/schedule?group=101-LLG-326'

@@ -1,6 +1,3 @@
-import 'dart:ui' show PlatformDispatcher;
-
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'api_config.dart' show kApiBaseUrl, kInitialGroup;
 import 'deep_link_service.dart';
@@ -12,38 +9,9 @@ import 'teacher_search_screen.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-
-  // Catch UNCAUGHT async errors that escape `FlutterError.onError` (which only
-  // sees framework build/layout errors). In a release build these otherwise
-  // kill the process instantly — the "ukrduzt_app keeps stopping" dialog —
-  // with no red screen and no trace, because there is no ErrorWidget for them.
-  // Returning true keeps the app alive; the error + stack are printed so they
-  // show up in `adb logcat -s flutter` (and in CI's debug build) for diagnosis.
-  PlatformDispatcher.instance.onError = (error, stack) {
-    debugPrint('UNCAUGHT async error: $error\n$stack');
-    // Fire-and-forget so a failure to report never re-throws into the zone.
-    reportException(error, stackTrace: stack, hints: {'where': 'uncaught'});
-    return true;
-  };
-
-  try {
-    await initErrorReporting();
-  } catch (e, st) {
-    debugPrint('Error reporting init failed: $e\n$st');
-  }
-
-  try {
-    bindFlutterErrorSink();
-  } catch (e, st) {
-    debugPrint('Flutter error sink bind failed: $e\n$st');
-  }
-
-  try {
-    await DeepLinkService.instance.init();
-  } catch (e, st) {
-    debugPrint('DeepLinkService init failed: $e\n$st');
-  }
-
+  await initErrorReporting();
+  bindFlutterErrorSink();
+  await DeepLinkService.instance.init();
   runApp(const UkrduztCorrespondenceApp());
 }
 
@@ -86,14 +54,12 @@ class UkrduztCorrespondenceApp extends StatelessWidget {
           surfaceTintColor: Colors.transparent,
           elevation: 0,
         ),
-        // ThemeData.cardTheme expects CardThemeData since Flutter 3.27
-        // (the old CardTheme InheritedWidget is no longer assignable to it).
-        cardTheme: const CardThemeData(
+        cardTheme: CardTheme(
           color: darkCard,
           elevation: 0,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(Radius.circular(16)),
-            side: BorderSide(color: Color(0xFF2B3448), width: 1),
+            borderRadius: BorderRadius.circular(16),
+            side: const BorderSide(color: Color(0xFF2B3448), width: 1),
           ),
         ),
         useMaterial3: true,
@@ -121,6 +87,7 @@ class _MainShellState extends State<_MainShell> {
     final pages = [
       HomeScreen(
         apiBaseUrl: widget.apiBaseUrl,
+        // Перемкнути шелл на вкладку «Розклад» (індекс 1 після Головної).
         onOpenSchedule: () => setState(() => _index = 1),
       ),
       ScheduleScreen(
@@ -159,7 +126,21 @@ class _MainShellState extends State<_MainShell> {
             label: 'Викладачі',
           ),
           NavigationDestination(
-            icon: Icon(Icons.upload_file_outlined),
+            icon: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Icon(Icons.upload_file_outlined),
+                Positioned(
+                  right: -6,
+                  top: -6,
+                  child: Icon(
+                    Icons.workspace_premium,
+                    size: 14,
+                    color: Color(0xFFD4AF37),
+                  ),
+                ),
+              ],
+            ),
             selectedIcon: Icon(Icons.upload_file, color: Color(0xFFD4AF37)),
             label: 'Додати файл',
           ),

@@ -5,7 +5,7 @@
 // ukrduzt_app/test/.
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ukrduzt_schedule/deep_link.dart';
+import 'package:ukrduzt_app/deep_link.dart';
 
 void main() {
   group('parseDeepLink', () {

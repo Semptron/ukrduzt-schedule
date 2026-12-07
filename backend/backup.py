@@ -83,10 +83,7 @@ def _snapshot_local_db() -> Path:
     """Produce a consistent byte-copy of the live DB at DB_PATH using the
     online backup API. Returns the temp file path; caller deletes it."""
     src = database.DB_PATH
-    # NamedTemporaryFile(delete=False) opens AND closes the fd for us, so
-    # there is no descriptor to leak (mkstemp would leave an open fd behind).
-    tmp = Path(tempfile.NamedTemporaryFile(
-        delete=False, suffix=".db").name)
+    tmp = Path(tempfile.mkstemp(suffix=".db")[1])
     # If the DB doesn't exist yet (first ever boot), there's nothing to
     # back up — return an empty file so the upload is a valid (empty) SQLite
     # file. The next sync will produce a real one.
@@ -110,7 +107,6 @@ def backup_database(reason: str = "sync") -> str | None:
     """
     if not is_enabled():
         return None
-    tmp: Path | None = None
     try:
         tmp = _snapshot_local_db()
         ts = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -119,15 +115,11 @@ def backup_database(reason: str = "sync") -> str | None:
         client.upload_file(str(tmp), _S3_BUCKET, key)
         logger.info("Backup uploaded: s3://%s/%s", _S3_BUCKET, key)
         _prune_old(client)
+        Path(tmp).unlink(missing_ok=True)
         return key
     except Exception as exc:  # broad — never break the sync path
         logger.warning("Backup failed (continuing): %s", exc)
         return None
-    finally:
-        # Always remove the snapshot temp file, even if upload/prune raised
-        # (otherwise a failing backup leaks a .db into /tmp on every retry).
-        if tmp is not None:
-            Path(tmp).unlink(missing_ok=True)
 
 
 def _prune_old(client) -> None:
@@ -180,8 +172,7 @@ def restore_if_empty() -> bool:
         if key is None:
             logger.info("Backup bucket empty; starting fresh")
             return False
-        tmp = Path(tempfile.NamedTemporaryFile(
-            delete=False, suffix=".db").name)
+        tmp = Path(tempfile.mkstemp(suffix=".db")[1])
         client.download_file(_S3_BUCKET, key, str(tmp))
         target = database.DB_PATH
         target.parent.mkdir(parents=True, exist_ok=True)

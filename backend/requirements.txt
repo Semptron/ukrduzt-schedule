@@ -1,13 +1,13 @@
 # Pinned with upper bounds: FastAPI/Starlette occasionally break across
 # minor releases, and a free-floating >= would let CI silently break on us.
-fastapi>=0.115.0,<0.170
-uvicorn[standard]>=0.34.0,<0.56
+fastapi>=0.115.0,<0.120
+uvicorn[standard]>=0.34.0,<0.35
 # python-multipart is required by FastAPI's UploadFile / Form handling
 # (used by the manual schedule upload endpoint).
 python-multipart>=0.0.20,<0.1
 pdfplumber>=0.11.4,<0.13
-httpx>=0.28.0,<0.30
-beautifulsoup4>=4.13.0,<4.16
+httpx>=0.28.0,<0.29
+beautifulsoup4>=4.13.0,<4.14
 # boto3 for off-site SQLite backups to an S3-compatible bucket (Supabase
 # Storage / Cloudflare R2 / MinIO). Loaded lazily, so the app still runs
 # when the bucket is unconfigured — see backup.py.

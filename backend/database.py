@@ -1,13 +1,14 @@
-import os
 import sqlite3
 from pathlib import Path
-
 from parser import normalize_teacher_name
 from quality import is_valid_group, is_valid_teacher, sanitize_lesson
 
-_DEFAULT_DB_PATH = Path(__file__).resolve().parent / "data" / "schedule.db"
-DB_PATH = Path(os.environ.get("SCHEDULE_DB_PATH") or _DEFAULT_DB_PATH)
+DB_PATH = Path("data/schedule.db")
 
+# Source-type constants. A lesson row carries one of these so query_lessons
+# can prefer a manually-uploaded curator's file over the portal for the same
+# (date, group, lesson_number) — the use case is "the site has one schedule
+# but the curator sent a different one".
 SOURCE_PORTAL = "portal"
 SOURCE_MANUAL = "manual"
 
@@ -62,6 +63,13 @@ def _ua_sort_key(text: str) -> tuple:
 
 
 def _create_schema(conn: sqlite3.Connection) -> None:
+    """Create all tables and indexes if they don't yet exist.
+
+    Idempotent: every statement uses IF NOT EXISTS, so this is safe to run on
+    a fresh DB (creates everything) and on an existing one (no-op for the
+    tables that are already there). It is the "version 0 → 1" baseline; any
+    further schema evolution happens via _migrate(), one step per version.
+    """
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS synced_files (
@@ -89,7 +97,10 @@ def _create_schema(conn: sqlite3.Connection) -> None:
             meeting_code TEXT,
             meeting_password TEXT,
             raw TEXT NOT NULL,
+            -- 'portal' (scraped) or 'manual' (uploaded by a curator).
+            -- Manual overrides portal for the same (date, group, pair).
             source_type TEXT NOT NULL DEFAULT 'portal',
+            -- Human-readable name of the source file, shown in the UI.
             source_name TEXT
         )
         """
@@ -131,12 +142,29 @@ def _create_schema(conn: sqlite3.Connection) -> None:
 
 
 def _column_exists(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    """SQLite has no IF NOT EXISTS on ALTER TABLE ADD COLUMN; introspect."""
     return column in {
         row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
     }
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
+    """Run forward-only schema migrations, tracked by PRAGMA user_version.
+
+    Each ``if version < N`` block brings the DB from N-1 to N. The blocks are
+    idempotent within their step (they check for the column/index before
+    adding) so a partially-applied migration on a crashed process completes
+    cleanly on the next start. New schema changes append a new block here;
+    never edit an existing one.
+
+    Version history:
+      1 — baseline schema (all CREATE TABLE IF NOT EXISTS, handled by
+          _create_schema before _migrate runs).
+      2 — add source_type / source_name to lessons (the columns ship in the
+          baseline CREATE TABLE for new DBs, but pre-existing DBs created
+          before these columns existed need ALTER TABLE), plus the
+          idx_lessons_source_type index that depends on source_type.
+    """
     version = conn.execute("PRAGMA user_version").fetchone()[0]
 
     if version < 1:
@@ -153,6 +181,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
             conn.execute(
                 "ALTER TABLE lessons ADD COLUMN source_name TEXT"
             )
+        # The index depends on source_type, so it lives here (after the
+        # ALTER) rather than in _create_schema, which runs on legacy DBs
+        # that don't yet have the column.
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_lessons_source_type "
             "ON lessons(source_type)"
@@ -166,7 +197,6 @@ def init_db() -> None:
         _create_schema(conn)
         _migrate(conn)
         conn.commit()
-
 
 def get_file_hash(url: str) -> str | None:
     with get_connection() as conn:
@@ -243,6 +273,8 @@ def replace_source_lessons(
                 for item in items
             ],
         )
+        # Only portal files go into synced_files (for the change-by-hash
+        # dedup the scraper relies on). Manual uploads have their own registry.
         if source_type == SOURCE_PORTAL:
             conn.execute(
                 """
@@ -266,6 +298,10 @@ def replace_source_lessons(
     return {"added": added_count, "removed": removed_count}
 
 
+# ---------------------------------------------------------------------------
+# Manual file registry
+# ---------------------------------------------------------------------------
+
 def add_manual_file(
     original_name: str,
     file_hash: str,
@@ -273,6 +309,12 @@ def add_manual_file(
     warnings_count: int = 0,
     note: str | None = None,
 ) -> dict:
+    """Persist a curator-uploaded schedule.
+
+    Returns the new manual file id and the resulting source_url. The lessons
+    are written with source_type='manual' so query_lessons prefers them over
+    any conflicting portal rows for the same (date, group, lesson_number).
+    """
     with get_connection() as conn:
         cur = conn.execute(
             """
@@ -286,6 +328,7 @@ def add_manual_file(
         source_url = f"manual://{manual_id}"
         source_name = note or original_name
 
+        # De-dup inside this manual file first (same logic as the portal path).
         seen: set[tuple] = set()
         deduped: list[dict] = []
         for item in items:
@@ -353,6 +396,8 @@ def list_manual_files() -> list[dict]:
 
 
 def delete_manual_file(manual_id: int) -> bool:
+    """Remove a manual file and all its lessons. Returns True if a row was
+    deleted, False if the id did not exist."""
     source_url = f"manual://{manual_id}"
     with get_connection() as conn:
         cur = conn.execute(
@@ -360,6 +405,11 @@ def delete_manual_file(manual_id: int) -> bool:
         )
         deleted = cur.rowcount > 0
         if deleted:
+            # Capture the actual number of lesson rows removed for the audit
+            # log. Using conn.total_changes was wrong: it is a *cumulative*
+            # counter of every row this connection has touched (including the
+            # manual_files delete above and any earlier writes in the same
+            # connection), not the count of lessons removed here.
             lessons_cur = conn.execute(
                 "DELETE FROM lessons WHERE source_url = ?", (source_url,)
             )
@@ -376,6 +426,13 @@ def delete_manual_file(manual_id: int) -> bool:
 
 
 def list_groups(source_type: str | None = None) -> list[str]:
+    """Distinct group codes.
+
+    ``source_type`` filters by source: ``'portal'`` (scraped site),
+    ``'manual'`` (curator-uploaded file), or ``None``/``'all'`` (both). The
+    manual-overrides-portal shadowing is a query-time rule (see query_lessons)
+    and doesn't change which *groups* exist, so listing never drops a group.
+    """
     where = ""
     params: list[object] = []
     if source_type and source_type != "all":
@@ -396,6 +453,8 @@ def list_groups(source_type: str | None = None) -> list[str]:
 
 
 def list_teachers(source_type: str | None = None) -> list[str]:
+    """Distinct teacher names (normalised). Same source filter semantics as
+    ``list_groups``."""
     where = ""
     params: list[object] = []
     if source_type and source_type != "all":
@@ -440,8 +499,17 @@ def query_lessons(
 
     teacher_key = _normalize_search_key(teacher)
     if teacher_key:
-        clauses.append("teacher IS NOT NULL AND TRIM(teacher) != ''")
+        # Pre-filter in SQL to keep rows that have a non-empty teacher. The
+        # case-insensitive substring match itself still has to happen in Python
+        # because SQLite's built-in LOWER() does not fold Cyrillic letters
+        # (it would need the ICU extension, which is rarely available).
+        clauses.append(
+            "teacher IS NOT NULL AND TRIM(teacher) != ''"
+        )
 
+    # Source filter. 'all'/None keeps both sources and applies the
+    # manual-overrides-portal dedup below; 'portal'/'manual' restrict to one
+    # source and skip the dedup (there's nothing to shadow).
     restrict_source = source_type and source_type != "all"
     if restrict_source:
         clauses.append("source_type = ?")
@@ -470,22 +538,33 @@ def query_lessons(
                     continue
             matched_rows.append(r)
 
+        # Manual overrides portal: if a (date, group, lesson_number) exists in
+        # both source types, keep only the manual row. This implements the
+        # "the curator's file is more authoritative than the site" rule. We do
+        # this in Python (after the SQL filter) because the dedup key is a
+        # composite that the sort below already groups together. When the
+        # caller restricted to a single source there's nothing to shadow, so we
+        # skip the dedup pass entirely.
         shadowed_keys: set[tuple] = set()
         if restrict_source:
             deduped_rows = matched_rows
         else:
             manual_seen: set[tuple] = set()
             deduped_rows = []
+            # First pass: collect manual keys so we can drop conflicting portal rows.
             for r in matched_rows:
                 if r["source_type"] == SOURCE_MANUAL:
                     manual_seen.add(
                         (r["date"], r["group_name"], int(r["lesson_number"]))
                     )
+            # Second pass: drop portal rows that a manual row shadows, and
+            # remember the shadowed keys so the surviving manual row can be
+            # flagged "overridden" (UI: 📄🌐 "replaced the site version").
             for r in matched_rows:
                 key = (r["date"], r["group_name"], int(r["lesson_number"]))
                 if r["source_type"] == SOURCE_PORTAL and key in manual_seen:
                     shadowed_keys.add(key)
-                    continue
+                    continue  # portal row shadowed by a manual one
                 deduped_rows.append(r)
 
         deduped_rows.sort(
@@ -512,11 +591,15 @@ def query_lessons(
                     "meeting_url": r["meeting_url"],
                     "meeting_code": r["meeting_code"],
                     "meeting_password": r["meeting_password"],
+                    # Surface the source so the UI can badge "from curator".
                     "source_type": r["source_type"],
                     "source_name": r["source_name"],
+                    # True when this manual row replaced a portal row for the
+                    # same (date, group, pair) — the UI shows a "📄🌐 replaced"
+                    # badge and offers "show the site version". False otherwise
+                    # (incl. single-source queries, where nothing is shadowed).
                     "overridden": r["source_type"] == SOURCE_MANUAL
-                    and (r["date"], r["group_name"], int(r["lesson_number"]))
-                    in shadowed_keys,
+                        and (r["date"], r["group_name"], int(r["lesson_number"])) in shadowed_keys,
                 }
             )
             if item:

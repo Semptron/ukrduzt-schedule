@@ -6,7 +6,7 @@ services:
     restart: unless-stopped
     # Run as the same uid the image created (10001). With a named volume below
     # this just works; if you switch back to a bind-mount, create the host
-    # directory with `mkdir -p data && chown -R 10001:10001 data`.
+    # directory with `mkdir -p data downloads && chown -R 10001:10001 data downloads`.
     user: "10001:10001"
     ports:
       - "8000:8000"
@@ -14,6 +14,7 @@ services:
       # Named volumes avoid the host-ownership pitfall: Docker creates them
       # owned by the container user, so SQLite can always open the file.
       - schedule-data:/app/data
+      - schedule-downloads:/app/downloads
     environment:
       - PYTHONUNBUFFERED=1
       # Kyiv time inside the container; mirrored from the Dockerfile ENV but
@@ -37,3 +38,4 @@ services:
 
 volumes:
   schedule-data:
+  schedule-downloads:

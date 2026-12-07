@@ -5,7 +5,7 @@
 // network. The CI copies this file into ukrduzt_app/test/.
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ukrduzt_schedule/manual_upload_screen.dart';
+import 'package:ukrduzt_app/manual_upload_screen.dart';
 
 void main() {
   group('ManualUploadEntry.fromJson', () {

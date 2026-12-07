@@ -147,21 +147,17 @@ class _ManualUploadScreenState extends State<ManualUploadScreen> {
   Future<void> _pickFile() async {
     setState(() => _statusMessage = null);
     try {
-      // file_picker 13.x: pickFiles is a static method returning
-      // Future<List<PlatformFile>> (no .platform, no withData, no nullable
-      // FilePickerResult). An empty list means the user cancelled.
-      final files = await FilePicker.pickFiles(
+      final result = await FilePicker.platform.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['pdf'],
+        withData: false,
       );
-      if (files.isEmpty) return;
-      final f = files.single;
+      if (result == null || result.files.isEmpty) return;
+      final f = result.files.single;
       if (!mounted) return;
       setState(() {
         _selectedFileName = f.name;
-        // PlatformFile.size was removed in 13.x; lengthSync() is the sync
-        // equivalent (returns null if the file can't be sized).
-        _selectedFileSize = f.lengthSync();
+        _selectedFileSize = f.size;
         _selectedFilePath = f.path;
         _statusMessage = null;
       });

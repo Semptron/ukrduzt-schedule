@@ -20,10 +20,6 @@ import 'api_config.dart'
         ScheduleSource,
         sourceQueryValue;
 
-part 'schedule_models.dart';
-part 'schedule_helpers.dart';
-part 'schedule_sheets.dart';
-
 const String kMoodleUrl = 'https://do.kart.edu.ua/';
 const String kZoomAppUrl = 'https://zoom.us/join';
 const String kMeetingsPrefsKey = 'ukrduzt_zoom_configs_v1';
@@ -176,6 +172,277 @@ List<String> _sanitizeGroups(Iterable<dynamic> rawList) {
   return cleaned;
 }
 
+class BellSlot {
+  final int number;
+  final String start;
+  final String end;
+
+  const BellSlot({required this.number, required this.start, required this.end});
+}
+
+const List<BellSlot> kBells = [
+  BellSlot(number: 1, start: '09:00', end: '10:20'),
+  BellSlot(number: 2, start: '10:30', end: '11:50'),
+  BellSlot(number: 3, start: '12:00', end: '13:20'),
+  BellSlot(number: 4, start: '13:40', end: '15:00'),
+  BellSlot(number: 5, start: '15:10', end: '16:30'),
+  BellSlot(number: 6, start: '16:40', end: '18:00'),
+  BellSlot(number: 7, start: '18:10', end: '19:30'),
+  BellSlot(number: 8, start: '19:40', end: '21:00'),
+];
+
+class ZoomAccessConfig {
+  final String mode;
+  final String? url;
+  final String? meetingCode;
+  final String? password;
+
+  const ZoomAccessConfig({
+    required this.mode,
+    this.url,
+    this.meetingCode,
+    this.password,
+  });
+
+  bool get hasAnyData {
+    if (mode == 'credentials') {
+      return (meetingCode ?? '').trim().isNotEmpty ||
+          (password ?? '').trim().isNotEmpty;
+    }
+    return (url ?? '').trim().isNotEmpty;
+  }
+
+  Map<String, dynamic> toJson() => {
+        'mode': mode,
+        'url': url,
+        'meeting_code': meetingCode,
+        'password': password,
+      };
+
+  factory ZoomAccessConfig.fromJson(Map<String, dynamic> json) {
+    return ZoomAccessConfig(
+      mode: (json['mode'] as String?) ?? 'link',
+      url: json['url'] as String?,
+      meetingCode: json['meeting_code'] as String?,
+      password: json['password'] as String?,
+    );
+  }
+}
+
+class StudyMaterialItem {
+  final String title;
+  final String urlOrNote;
+  final String addedAt;
+
+  const StudyMaterialItem({
+    required this.title,
+    required this.urlOrNote,
+    required this.addedAt,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'title': title,
+        'url_or_note': urlOrNote,
+        'added_at': addedAt,
+      };
+
+  factory StudyMaterialItem.fromJson(Map<String, dynamic> json) {
+    return StudyMaterialItem(
+      title: (json['title'] as String?) ?? 'Матеріал',
+      urlOrNote: (json['url_or_note'] as String?) ?? '',
+      addedAt: (json['added_at'] as String?) ?? '',
+    );
+  }
+}
+
+class LessonModel {
+  final String date;
+  final String group;
+  final int lessonNumber;
+  final String timeStart;
+  final String timeEnd;
+  final String subject;
+  final String? lessonType;
+  final String? teacher;
+  final String? room;
+  final String? serverMeetingUrl;
+  final String? serverMeetingCode;
+  final String? serverMeetingPassword;
+  // Which source this lesson came from. portal = scraped site, manual =
+  // curator's uploaded file. In "Усі" mode the backend dedups manual-over-
+  // portal, so the row here is the authoritative version.
+  final ScheduleSource source;
+  // True when this manual row replaced a portal row for the same
+  // (date, group, pair) — drives the "📄🌐 replaced" conflict badge and the
+  // "show the site version" affordance in "Усі" mode.
+  final bool overridden;
+
+  LessonModel({
+    required this.date,
+    required this.group,
+    required this.lessonNumber,
+    required this.timeStart,
+    required this.timeEnd,
+    required this.subject,
+    this.lessonType,
+    this.teacher,
+    this.room,
+    this.serverMeetingUrl,
+    this.serverMeetingCode,
+    this.serverMeetingPassword,
+    this.source = ScheduleSource.portal,
+    this.overridden = false,
+  });
+
+  factory LessonModel.fromJson(Map<String, dynamic> json) {
+    final rawNum = json['lesson_number'];
+    final lessonNum = rawNum is int
+        ? rawNum
+        : int.tryParse(rawNum?.toString() ?? '') ?? 1;
+    BellSlot? bell;
+    for (final b in kBells) {
+      if (b.number == lessonNum) {
+        bell = b;
+        break;
+      }
+    }
+
+    // Map the backend's per-row source_type ("portal"/"manual") onto the
+    // ScheduleSource enum the UI uses. Defaults to portal when the field is
+    // absent (older caches / responses that predate the badge feature).
+    final sourceRaw = (json['source_type'] ?? 'portal').toString();
+    final ScheduleSource source = sourceRaw == 'manual'
+        ? ScheduleSource.manual
+        : sourceRaw == 'all'
+            ? ScheduleSource.all
+            : ScheduleSource.portal;
+    final overridden = (json['overridden'] as bool?) ?? false;
+
+    return LessonModel(
+      date: (json['date'] ?? '').toString().trim(),
+      group: (json['group'] ?? '').toString().trim(),
+      lessonNumber: lessonNum,
+      timeStart: (json['time_start'] as String?) ?? bell?.start ?? '00:00',
+      timeEnd: (json['time_end'] as String?) ?? bell?.end ?? '00:00',
+      subject: (json['subject'] ?? 'Без назви').toString().trim(),
+      lessonType: json['lesson_type'] as String?,
+      teacher: json['teacher'] as String?,
+      room: json['room'] as String?,
+      serverMeetingUrl: json['meeting_url'] as String?,
+      serverMeetingCode: json['meeting_code'] as String?,
+      serverMeetingPassword: json['meeting_password'] as String?,
+      source: source,
+      overridden: overridden,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'date': date,
+        'group': group,
+        'lesson_number': lessonNumber,
+        'time_start': timeStart,
+        'time_end': timeEnd,
+        'subject': subject,
+        'lesson_type': lessonType,
+        'teacher': teacher,
+        'room': room,
+        'meeting_url': serverMeetingUrl,
+        'meeting_code': serverMeetingCode,
+        'meeting_password': serverMeetingPassword,
+        'source_type': source.name,
+        'overridden': overridden,
+      };
+}
+
+String buildMeetingKey({required String subject, String? teacher}) {
+  final normSubject = subject.trim().toLowerCase();
+  final normTeacher = (teacher ?? '').trim().toLowerCase();
+  return '$normSubject|$normTeacher';
+}
+
+String? displayTeacher(String? raw) {
+  if (raw == null) return null;
+  final t = raw.trim();
+  if (t.length < 4 || t.length > 60) return null;
+  if (RegExp(r'^\d+\.[\wА-Яа-яІіЇїЄєҐґ]+$').hasMatch(t)) return null;
+  if (t.toLowerCase().contains('http') || t.toLowerCase().contains('zoom')) {
+    return null;
+  }
+  if (!RegExp(r'[А-Яа-яІіЇїЄєҐґ]').hasMatch(t)) return null;
+  if (!RegExp(r'^[А-ЯІЇЄҐ]').hasMatch(t)) return null;
+  return t;
+}
+
+String? visibleMeetingUrl(LessonModel lesson) {
+  final raw = (lesson.serverMeetingUrl ?? '').trim();
+  if (raw.isEmpty) return null;
+  final uri = Uri.tryParse(raw);
+  if (uri == null) return null;
+  if (uri.scheme != 'http' && uri.scheme != 'https') return null;
+  return raw;
+}
+
+String truncateMeetingUrl(String url, {int maxLen = 48}) {
+  if (url.length <= maxLen) return url;
+  return '${url.substring(0, maxLen - 1)}…';
+}
+
+String buildNoteKey(LessonModel lesson) {
+  final normSubject = lesson.subject.trim().toLowerCase();
+  final normTeacher = (lesson.teacher ?? '').trim().toLowerCase();
+  return '${lesson.date}|$normSubject|$normTeacher|${lesson.lessonNumber}';
+}
+
+String _formatDateDdMmYyyy(DateTime dt) {
+  final d = dt.day.toString().padLeft(2, '0');
+  final m = dt.month.toString().padLeft(2, '0');
+  final y = dt.year.toString();
+  return '$d.$m.$y';
+}
+
+DateTime? _tryParseDdMmYyyy(String raw) {
+  final parts = raw.trim().split('.');
+  if (parts.length != 3) return null;
+  final d = int.tryParse(parts[0]);
+  final m = int.tryParse(parts[1]);
+  final y = int.tryParse(parts[2]);
+  if (d == null || m == null || y == null) return null;
+  if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+  return DateTime(y, m, d);
+}
+
+DateTime _dateOnly(DateTime dt) => DateTime(dt.year, dt.month, dt.day);
+
+int? gapMinutes(String dateDdMmYyyy, String prevEnd, String currStart) {
+  final base = _tryParseDdMmYyyy(dateDdMmYyyy);
+  if (base == null) return null;
+  DateTime? at(String hhmm) {
+    final parts = hhmm.split(':');
+    if (parts.length != 2) return null;
+    final h = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    if (h == null || m == null) return null;
+    return DateTime(base.year, base.month, base.day, h, m);
+  }
+
+  final e = at(prevEnd);
+  final s = at(currStart);
+  if (e == null || s == null) return null;
+  return s.difference(e).inMinutes;
+}
+
+String icsFormatUtc(DateTime kyivWallclock) {
+  // Determine the DST offset that applies to this Kyiv wallclock date
+  // (UTC+2 winter / UTC+3 summer), then shift back to UTC. Lesson times are
+  // daytime, so a date-level probe is exact — never on a transition night.
+  final probe = DateTime.utc(kyivWallclock.year, kyivWallclock.month,
+      kyivWallclock.day, kyivWallclock.hour, kyivWallclock.minute);
+  final utc = kyivWallclock.subtract(Duration(minutes: kyivOffsetMinutes(probe)));
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${utc.year.toString().padLeft(4, '0')}${two(utc.month)}${two(utc.day)}T'
+      '${two(utc.hour)}${two(utc.minute)}${two(utc.second)}Z';
+}
+
 class ScheduleScreen extends StatefulWidget {
   final String apiBaseUrl;
   final String initialGroup;
@@ -201,6 +468,9 @@ class _ScheduleScreenState extends State<ScheduleScreen>
   List<String> _groups = [];
   List<LessonModel> _lessons = [];
   ScheduleSource _source = ScheduleSource.all;
+  // True when the current group has at least one curator-uploaded lesson.
+  // Drives the dynamic "Куратор" chip: it is shown only when curator data
+  // exists, so a group with no uploads isn't offered an empty filter.
   bool _hasManualData = false;
   Map<String, ZoomAccessConfig> _zoomConfigs = {};
   Map<String, String> _lessonNotes = {};
@@ -281,8 +551,15 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       }
     }
 
+    // Discover whether the curator has uploaded anything for this group, so
+    // the "Куратор" chip only appears when there is data behind it and the
+    // first-launch default can pick the most authoritative source. Uses the
+    // public /api/v1/groups?source=manual list (no admin token needed).
     await _refreshHasManual();
     if (savedSource == null) {
+      // No saved preference → first launch. Default to the most authoritative
+      // source available: the curator's file when one exists, else the site.
+      // "Усі" stays opt-in (the student taps it to compare sources).
       _source =
           _hasManualData ? ScheduleSource.manual : ScheduleSource.portal;
     }
@@ -342,9 +619,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
 
     final rawGroups = prefs.getString(kGroupsCachePrefsKey);
     if (rawGroups != null && rawGroups.isNotEmpty) {
-      try {
-        _groups = _sanitizeGroups(jsonDecode(rawGroups) as List<dynamic>);
-      } catch (_) {}
+      _groups = _sanitizeGroups(jsonDecode(rawGroups) as List<dynamic>);
     }
     if (_groupChosen &&
         _selectedGroup.isNotEmpty &&
@@ -424,17 +699,12 @@ class _ScheduleScreenState extends State<ScheduleScreen>
   }
 
   List<LessonModel> _readCachedLessons(SharedPreferences prefs, String group) {
-    if (group.trim().isEmpty) return [];
     final raw = prefs.getString(_scheduleCacheKey(group));
     if (raw == null || raw.isEmpty) return [];
-    try {
-      final list = jsonDecode(raw) as List<dynamic>;
-      return list
-          .map((e) => LessonModel.fromJson(e as Map<String, dynamic>))
-          .toList();
-    } catch (_) {
-      return [];
-    }
+    final list = jsonDecode(raw) as List<dynamic>;
+    return list
+        .map((e) => LessonModel.fromJson(e as Map<String, dynamic>))
+        .toList();
   }
 
   ZoomAccessConfig? _getZoomConfig(LessonModel lesson) =>
@@ -673,6 +943,11 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     return _groups;
   }
 
+  /// Refresh [_hasManualData] by asking the API which groups have at least
+  /// one curator-uploaded lesson. Drives the dynamic "Куратор" chip: it is
+  /// shown only when the current group is in that list, so a group with no
+  /// uploads is never offered an empty filter. Falls back silently (leaving
+  /// the previous value) on network errors — the schedule fetch still runs.
   Future<void> _refreshHasManual() async {
     try {
       final uri = Uri.parse(
@@ -680,7 +955,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       );
       final resp = await http
           .get(uri, headers: kHttpHeaders)
-          .timeout(kMetadataTimeout);
+          .timeout(kScheduleTimeout);
       bool next = false;
       if (resp.statusCode == 200) {
         final data = jsonDecode(resp.body) as Map<String, dynamic>;
@@ -694,8 +969,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       setState(() => _hasManualData = next);
     } catch (e, st) {
       debugPrint('_refreshHasManual failed: $e');
-      await reportException(e,
-          stackTrace: st, hints: {'where': 'refreshHasManual'});
+      await reportException(e, stackTrace: st, hints: {'where': 'refreshHasManual'});
     }
   }
 
@@ -802,6 +1076,9 @@ class _ScheduleScreenState extends State<ScheduleScreen>
         final availableDates = _sortedDates(items, fromTodayOnly: false);
         setState(() {
           _lessons = items;
+          // In "Усі" mode the response mixes both sources, so it tells us
+          // whether curator data exists for this group. Keep the chip state
+          // in sync without an extra round-trip.
           if (_source == ScheduleSource.all) {
             _hasManualData =
                 items.any((l) => l.source == ScheduleSource.manual);
@@ -954,33 +1231,9 @@ class _ScheduleScreenState extends State<ScheduleScreen>
               'оновлює його автоматично після кожної зміни на порталі.',
             ),
             const SizedBox(height: 8),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: SelectableText(
-                    httpsUrl,
-                    style: Theme.of(ctx).textTheme.bodySmall,
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Скопіювати',
-                  visualDensity: VisualDensity.compact,
-                  iconSize: 20,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(),
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: httpsUrl));
-                    ScaffoldMessenger.of(ctx).showSnackBar(
-                      const SnackBar(
-                        content: Text('Посилання скопійовано'),
-                        duration: Duration(seconds: 2),
-                      ),
-                    );
-                  },
-                  icon: const Icon(Icons.copy, size: 20),
-                ),
-              ],
+            Text(
+              truncateMeetingUrl(httpsUrl),
+              style: Theme.of(ctx).textTheme.bodySmall,
             ),
           ],
         ),
@@ -1012,7 +1265,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       final ok = await launchUrl(webcal, mode: LaunchMode.externalApplication);
       if (!ok && mounted) {
         await Clipboard.setData(ClipboardData(text: httpsUrl));
-        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -1026,7 +1278,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
           stackTrace: st, hints: {'where': 'calendarSubscribe'});
       if (!mounted) return;
       await Clipboard.setData(ClipboardData(text: httpsUrl));
-      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -1239,7 +1490,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
 
     final text = _formatDayForTelegram(dateStr, dayLessons);
     try {
-      await SharePlus.instance.share(ShareParams(text: text));
+      await Share.share(text);
     } catch (e, st) {
       await reportException(e,
           stackTrace: st, hints: {'where': 'shareTelegram'});
@@ -1258,7 +1509,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
         .replaceAll('\n', r'\n');
     String fmtUtc(DateTime dt) =>
         '${dt.year.toString().padLeft(4, '0')}${dt.month.toString().padLeft(2, '0')}${dt.day.toString().padLeft(2, '0')}T${dt.hour.toString().padLeft(2, '0')}${dt.minute.toString().padLeft(2, '0')}${dt.second.toString().padLeft(2, '0')}Z';
-    final now = DateTime.timestamp();
+    final now = DateTime.timestamp().toUtc();
     final stamp = fmtUtc(now);
 
     final buf = StringBuffer()
@@ -1324,8 +1575,8 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       final bytes = Uint8List.fromList(utf8.encode(ics));
       final file = XFile.fromData(bytes,
           mimeType: 'text/calendar', name: 'ukrduzt_$dateStr.ics');
-      await SharePlus.instance.share(ShareParams(
-          files: [file], text: 'Розклад $_selectedGroup • $dateStr'));
+      await Share.shareXFiles([file],
+          text: 'Розклад $_selectedGroup • $dateStr');
     } catch (e, st) {
       await reportException(e, stackTrace: st, hints: {'where': 'exportIcs'});
       if (!mounted) return;
@@ -2036,7 +2287,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
             borderRadius: BorderRadius.circular(22),
             boxShadow: [
               BoxShadow(
-                color: _kGoldDark.withValues(alpha: 0.35),
+                color: _kGoldDark.withOpacity(0.35),
                 blurRadius: 8,
                 offset: const Offset(0, 2),
               ),
@@ -2170,6 +2421,10 @@ class _ScheduleScreenState extends State<ScheduleScreen>
             'Сайт',
             icon: Icons.language_outlined,
           ),
+          // The "Куратор" tab appears only once curator data exists for this
+          // group (see _hasManualData). Kept visible while the user is on it
+          // even if a refresh momentarily clears the flag, so the selected
+          // state never orphan. Hidden for groups with no uploads.
           if (_hasManualData || _source == ScheduleSource.manual)
             buildTab(
               ScheduleSource.manual,
@@ -2213,12 +2468,12 @@ class _ScheduleScreenState extends State<ScheduleScreen>
         ),
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: _kGoldLight.withValues(alpha: 0.65),
+          color: _kGoldLight.withOpacity(0.65),
           width: 1.2,
         ),
         boxShadow: [
           BoxShadow(
-            color: _kGoldDark.withValues(alpha: 0.18),
+            color: _kGoldDark.withOpacity(0.18),
             blurRadius: 16,
             offset: const Offset(0, 4),
           ),
@@ -2239,6 +2494,9 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                   color: Color(0xFFD0D7E6),
                 ),
               ),
+              // In "Усі" mode the hero card is also badged with its source,
+              // matching the list cards, so the live/next pair's origin is
+              // never ambiguous on a mixed-source day.
               if (_source == ScheduleSource.all) ...[
                 const SizedBox(width: 8),
                 SourceBadge(
@@ -2336,13 +2594,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     final activeDate = _selectedDate ?? todayStr;
     final visibleLessons = _buildVisibleLessons(activeDate);
     final featuredLesson = _findFeaturedLesson(_lessons);
-    final featuredOnActiveDay = featuredLesson != null &&
-        featuredLesson.date.trim() == activeDate.trim();
-    final listLessons = featuredOnActiveDay
-        ? visibleLessons
-            .where((l) => !_isSameLesson(l, featuredLesson))
-            .toList()
-        : visibleLessons;
     final selectedDayLessons = _lessons
         .where((l) => l.date.trim() == activeDate.trim())
         .toList()
@@ -2387,7 +2638,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
               color: const Color(0xFF282318),
               shape: BoxShape.circle,
               border: Border.all(
-                color: _kGoldLight.withValues(alpha: 0.45),
+                color: _kGoldLight.withOpacity(0.45),
               ),
             ),
             child: IconButton(
@@ -2462,15 +2713,29 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Flexible(
-                          child: Text(
-                            _source == ScheduleSource.manual
-                                ? 'Режим офлайн: завантажено куратором'
-                                : 'Офлайн-кеш: збережений розклад',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              fontSize: 11.5,
-                              color: Color(0xFFA6B0C3),
+                          child: Text.rich(
+                            TextSpan(
+                              children: [
+                                TextSpan(
+                                  text: _source == ScheduleSource.manual
+                                      ? 'Режим офлайн: завантажено куратором '
+                                      : 'Офлайн-кеш: збережений розклад ',
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    color: Color(0xFFA6B0C3),
+                                  ),
+                                ),
+                                const TextSpan(
+                                  text: '⚡ Преміум підключено',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: _kGoldText,
+                                  ),
+                                ),
+                              ],
                             ),
+                            textAlign: TextAlign.center,
                           ),
                         ),
                       ],
@@ -2697,6 +2962,12 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                             textAlign: TextAlign.center,
                                           ),
                                           const SizedBox(height: 12),
+                                          // When a single-source filter is
+                                          // empty for this day, offer a quick
+                                          // jump to "Усі" — the other source
+                                          // may have the pair. In "Усі" the day
+                                          // is genuinely free, so offer the
+                                          // all-dates view instead.
                                           if (_source !=
                                               ScheduleSource.all)
                                             OutlinedButton(
@@ -2719,9 +2990,9 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                 : ListView.builder(
                                     padding: const EdgeInsets.fromLTRB(
                                         12, 6, 12, 16),
-                                    itemCount: listLessons.length,
+                                    itemCount: visibleLessons.length,
                                     itemBuilder: (context, index) {
-                                      final item = listLessons[index];
+                                      final item = visibleLessons[index];
                                       final zoomCfg = _getZoomConfig(item);
                                       final noteKey = buildNoteKey(item);
                                       final note = _lessonNotes[noteKey];
@@ -2746,7 +3017,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                       ];
 
                                       final gapWidget =
-                                          _buildGapWidget(listLessons, index);
+                                          _buildGapWidget(visibleLessons, index);
 
                                       return Column(
                                         crossAxisAlignment:
@@ -2784,6 +3055,12 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                                         ),
                                                       ),
                                                     ),
+                                                    // In "Усі" mode every card
+                                                    // is badged with its source
+                                                    // (Сайт / Куратор / замінено)
+                                                    // so mixed-source days read
+                                                    // clearly. Hidden in
+                                                    // single-source modes.
                                                     if (_source ==
                                                         ScheduleSource.all) ...[
                                                       const SizedBox(width: 8),
@@ -2845,7 +3122,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                                       gradient: LinearGradient(
                                                         colors: [
                                                           const Color(0xFF4F4222)
-                                                              .withValues(alpha: 0.75),
+                                                              .withOpacity(0.75),
                                                           const Color(0xFF28241C),
                                                         ],
                                                       ),
@@ -2854,7 +3131,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                                               20),
                                                       border: Border.all(
                                                         color: _kGoldLight
-                                                            .withValues(alpha: 0.55),
+                                                            .withOpacity(0.55),
                                                       ),
                                                     ),
                                                     child: Row(
@@ -3050,6 +3327,208 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                 ),
               ],
             ),
+    );
+  }
+}
+
+class _GroupPickerSheet extends StatefulWidget {
+  final List<String> groups;
+  final String? currentGroup;
+  final bool mandatory;
+  final Future<List<String>> Function() onRefresh;
+
+  const _GroupPickerSheet({
+    required this.groups,
+    required this.onRefresh,
+    this.currentGroup,
+    this.mandatory = false,
+  });
+
+  @override
+  State<_GroupPickerSheet> createState() => _GroupPickerSheetState();
+}
+
+class _GroupPickerSheetState extends State<_GroupPickerSheet> {
+  String _query = '';
+  bool _refreshing = false;
+  late List<String> _groups = widget.groups;
+
+  @override
+  Widget build(BuildContext context) {
+    final visible = filterGroups(_groups, _query);
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.of(context).viewInsets.bottom,
+        ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(context).size.height * 0.75,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                child: Text(
+                  widget.mandatory ? 'Оберіть свою групу' : 'Вибір групи',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: TextField(
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.search),
+                    hintText: 'Пошук: 101, ЛЛГ, ет-з26…',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  onChanged: (v) => setState(() => _query = v),
+                ),
+              ),
+              if (visible.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    children: [
+                      const Icon(Icons.search_off, size: 40, color: Colors.grey),
+                      const SizedBox(height: 8),
+                      Text(
+                        _groups.isEmpty
+                            ? 'Список груп ще не завантажено — перевірте інтернет'
+                            : 'Нічого не знайдено за «$_query»',
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: _refreshing ? null : _refresh,
+                        icon: _refreshing
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.refresh, size: 18),
+                        label: const Text('Оновити список'),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: visible.length,
+                    itemBuilder: (context, i) {
+                      final g = visible[i];
+                      final selected = g == widget.currentGroup;
+                      return ListTile(
+                        dense: true,
+                        visualDensity: VisualDensity.compact,
+                        leading: Icon(
+                          selected ? Icons.check_circle : Icons.circle_outlined,
+                          size: 20,
+                          color: selected
+                              ? Theme.of(context).colorScheme.primary
+                              : null,
+                        ),
+                        title: Text(g),
+                        onTap: () => Navigator.pop(context, g),
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _refresh() async {
+    setState(() => _refreshing = true);
+    try {
+      final fresh = await widget.onRefresh();
+      if (mounted) setState(() => _groups = fresh);
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
+}
+
+class _BellsSheet extends StatelessWidget {
+  final List<BellSlot> bells;
+  final DateTime nowKyiv;
+
+  const _BellsSheet({required this.bells, required this.nowKyiv});
+
+  @override
+  Widget build(BuildContext context) {
+    final currentIdx = currentBellIndex(bells, nowKyiv);
+    final nextIdx = nextBellIndex(bells, nowKyiv);
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.7,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Text(
+                'Розклад дзвінків',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+                children: [
+                  for (var i = 0; i < bells.length; i++)
+                    ListTile(
+                      dense: true,
+                      visualDensity: VisualDensity.compact,
+                      leading: Text(
+                        '${bells[i].number}',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                        ),
+                      ),
+                      title: Text('${bells[i].start} – ${bells[i].end}'),
+                      tileColor: i == currentIdx
+                          ? Theme.of(context).colorScheme.primaryContainer
+                          : null,
+                      trailing: i == currentIdx
+                          ? const Text(
+                              'зараз',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            )
+                          : (i == nextIdx
+                              ? Text(
+                                  'наступна',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                                  ),
+                                )
+                              : null),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

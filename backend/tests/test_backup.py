@@ -1,189 +1,164 @@
-"""Tests for backup_db.py and restore_db.py."""
+"""Tests for the off-site backup module.
 
-from __future__ import annotations
+We never touch a real S3 endpoint: the tests stub the boto3 client with an
+in-memory fake so the upload/download logic is exercised end-to-end without
+network or credentials. A separate test verifies the disabled (no-env) path
+is a clean no-op.
+"""
 
-import datetime
-import gzip
-import importlib.util
+import pathlib
 import sqlite3
-import sys
-from pathlib import Path
+import tempfile
 
-import pytest
-
-_TESTS_DIR = Path(__file__).resolve().parent
-_BACKEND_DIR = _TESTS_DIR.parent
-_REPO_ROOT = _BACKEND_DIR.parent
-
-
-def _resolve_script_path(rel_path: str) -> Path:
-    for base in (_BACKEND_DIR, _REPO_ROOT):
-        candidate = base / rel_path
-        if candidate.is_file():
-            return candidate
-    pytest.skip(f"Optional script not present in repository: {rel_path}")
-
-
-def _load_module(name: str, rel_path: str):
-    path = _resolve_script_path(rel_path)
-    spec = importlib.util.spec_from_file_location(name, path)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-backup_mod = _load_module("backup_db", "scripts/backup_db.py")
-restore_mod = _load_module("restore_db", "scripts/restore_db.py")
+import backup
+import database
 
 
 class _FakeS3Client:
-    """In-memory fake of a boto3 S3 client sufficient for backup & restore."""
+    """In-memory stand-in for boto3.client('s3', ...). Records uploaded
+    objects and serves them back via download_file / list_objects_v2 /
+    delete_object, mirroring the methods backup.py actually calls."""
 
-    def __init__(self, fail_put: bool = False):
-        self.fail_put = fail_put
+    def __init__(self):
+        # key -> bytes
         self.store: dict[str, bytes] = {}
-        self.buckets_created: list[str] = []
 
-    def head_bucket(self, Bucket: str):
-        if Bucket not in self.buckets_created:
-            raise RuntimeError("NoSuchBucket")
+    def upload_file(self, local_path: str, bucket: str, key: str):
+        self.store[key] = pathlib.Path(local_path).read_bytes()
 
-    def create_bucket(self, **kwargs):
-        self.buckets_created.append(kwargs["Bucket"])
-
-    def put_object(self, *, Bucket: str, Key: str, Body: bytes, **kwargs):
-        if self.fail_put:
-            raise RuntimeError("Simulated S3 upload failure")
-        self.store[Key] = bytes(Body)
+    def download_file(self, bucket: str, key: str, local_path: str):
+        pathlib.Path(local_path).write_bytes(self.store[key])
 
     def list_objects_v2(self, *, Bucket: str, Prefix: str):
-        base = datetime.datetime(2024, 1, 1, 0, 0, 0)
-        contents = [
-            {
-                "Key": key,
-                "LastModified": base + datetime.timedelta(seconds=i),
-            }
-            for i, key in enumerate(sorted(self.store))
-            if key.startswith(Prefix)
-        ]
+        # Mirror boto3's shape: Contents is a list of {Key, LastModified}.
+        # We don't track real timestamps; sort by insertion order is fine
+        # because _latest_key and _prune_old both sort by LastModified and
+        # fall back to key order, and tests rely only on count, not order.
+        import datetime
+        contents = []
+        for i, key in enumerate(sorted(self.store)):
+            contents.append(
+                {"Key": key, "LastModified": datetime.datetime(2024, 1, 1, 0, 0, i)}
+            )
         return {"Contents": contents}
 
-    def get_object(self, *, Bucket: str, Key: str):
-        if Key not in self.store:
-            raise KeyError(Key)
-
-        class _Body:
-            def __init__(self, data: bytes):
-                self._data = data
-
-            def read(self) -> bytes:
-                return self._data
-
-        return {"Body": _Body(self.store[Key])}
+    def delete_object(self, *, Bucket: str, Key: str):
+        self.store.pop(Key, None)
 
 
-def _make_sample_db(db_path: Path, rows: list[tuple[str, str]]) -> None:
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path)
-    conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, date TEXT)")
-    conn.executemany("INSERT INTO items (name, date) VALUES (?, ?)", rows)
-    conn.commit()
-    conn.close()
+def _enable_backup(monkeypatch):
+    """Flip the module-level env-derived flags so is_enabled() is True, and
+    replace the lazy _client() with a fake. Returns the fake so the test can
+    inspect what landed in the bucket."""
+    monkeypatch.setattr(backup, "_S3_BUCKET", "test-bucket")
+    monkeypatch.setattr(backup, "_S3_ENDPOINT", "https://s3.example")
+    monkeypatch.setattr(backup, "_S3_ACCESS_KEY", "ak")
+    monkeypatch.setattr(backup, "_S3_SECRET_KEY", "sk")
+    monkeypatch.setattr(backup, "_S3_REGION", "us-east-1")
+    fake = _FakeS3Client()
+    monkeypatch.setattr(backup, "_client", lambda: fake)
+    return fake
 
 
-def _count_rows(db_path: Path) -> int:
-    conn = sqlite3.connect(db_path)
-    try:
-        return conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
-    finally:
-        conn.close()
+def _fresh_db(monkeypatch) -> None:
+    tmp = pathlib.Path(tempfile.mkdtemp()) / "test.db"
+    monkeypatch.setattr(database, "DB_PATH", tmp)
+    database.init_db()
 
 
-def test_backup_creates_valid_gzip_and_uploads(tmp_path: Path, monkeypatch):
-    db_path = tmp_path / "schedule.db"
-    _make_sample_db(db_path, [("Math", "01.12.2026"), ("Physics", "02.12.2026")])
-
-    fake_s3 = _FakeS3Client()
-    monkeypatch.setattr(backup_mod, "_make_s3_client", lambda: fake_s3)
-
-    key = backup_mod.run_backup(db_path=db_path, bucket="test-bucket", prefix="backups")
-    assert key.startswith("backups/schedule_")
-    assert key.endswith(".db.gz")
-    assert key in fake_s3.store
-
-    raw_gz = fake_s3.store[key]
-    decompressed = gzip.decompress(raw_gz)
-    assert decompressed[:15] == b"SQLite format 3"
-
-    restored_check = tmp_path / "check.db"
-    restored_check.write_bytes(decompressed)
-    assert _count_rows(restored_check) == 2
-
-
-def test_backup_raises_on_missing_db(tmp_path: Path, monkeypatch):
-    missing = tmp_path / "does_not_exist.db"
-    fake_s3 = _FakeS3Client()
-    monkeypatch.setattr(backup_mod, "_make_s3_client", lambda: fake_s3)
-
-    with pytest.raises(FileNotFoundError):
-        backup_mod.run_backup(db_path=missing, bucket="test-bucket")
-
-
-def test_backup_propagates_upload_error(tmp_path: Path, monkeypatch):
-    db_path = tmp_path / "schedule.db"
-    _make_sample_db(db_path, [("Math", "01.12.2026")])
-
-    fake_s3 = _FakeS3Client(fail_put=True)
-    monkeypatch.setattr(backup_mod, "_make_s3_client", lambda: fake_s3)
-
-    with pytest.raises(RuntimeError, match="Simulated S3 upload failure"):
-        backup_mod.run_backup(db_path=db_path, bucket="test-bucket")
-
-
-def test_restore_recovers_db_when_missing(tmp_path: Path, monkeypatch):
-    src_db = tmp_path / "src.db"
-    _make_sample_db(src_db, [("History", "03.12.2026"), ("CS", "04.12.2026")])
-
-    fake_s3 = _FakeS3Client()
-    monkeypatch.setattr(backup_mod, "_make_s3_client", lambda: fake_s3)
-    monkeypatch.setattr(restore_mod, "_make_s3_client", lambda: fake_s3)
-
-    backup_mod.run_backup(db_path=src_db, bucket="test-bucket", prefix="backups")
-
-    target_db = tmp_path / "restored" / "schedule.db"
-    assert not target_db.exists()
-
-    restored_key = restore_mod.restore_latest(
-        db_path=target_db, bucket="test-bucket", prefix="backups"
+def _seed_one_lesson():
+    database.replace_source_lessons(
+        "http://x", "h1",
+        [
+            {
+                "date": "24.11.2026",
+                "group": "101-ЛЛГ-з26",
+                "lesson_number": 1,
+                "time_start": "09:00",
+                "time_end": "10:20",
+                "subject": "Фізика",
+                "lesson_type": "лк",
+                "teacher": "Бабенко А. О.",
+                "raw": "r",
+            }
+        ],
+        0,
     )
-    assert restored_key is not None
-    assert target_db.exists()
-    assert _count_rows(target_db) == 2
 
 
-def test_restore_skips_when_db_already_has_data(tmp_path: Path, monkeypatch):
-    src_db = tmp_path / "src.db"
-    _make_sample_db(src_db, [("Old", "01.01.2025")])
+def test_backup_disabled_is_noop(monkeypatch):
+    """When no bucket is configured, backup_database returns None and never
+    touches the filesystem."""
+    monkeypatch.delenv("BACKUP_S3_BUCKET", raising=False)
+    monkeypatch.setattr(backup, "_S3_BUCKET", "")
+    _fresh_db(monkeypatch)
+    assert backup.is_enabled() is False
+    assert backup.backup_database(reason="sync") is None
+    assert backup.restore_if_empty() is False
 
-    fake_s3 = _FakeS3Client()
-    monkeypatch.setattr(backup_mod, "_make_s3_client", lambda: fake_s3)
-    monkeypatch.setattr(restore_mod, "_make_s3_client", lambda: fake_s3)
 
-    backup_mod.run_backup(db_path=src_db, bucket="test-bucket", prefix="backups")
+def test_backup_uploads_snapshot(monkeypatch):
+    """A successful backup produces exactly one object in the bucket keyed
+    with the reason suffix, and the uploaded bytes are a valid SQLite file
+    containing the lesson we seeded."""
+    _fresh_db(monkeypatch)
+    _seed_one_lesson()
+    fake = _enable_backup(monkeypatch)
+    key = backup.backup_database(reason="sync")
+    assert key is not None
+    assert key.endswith("-sync.db")
+    assert key in fake.store
+    # The uploaded bytes are a valid SQLite DB containing our lesson.
+    tmp = pathlib.Path(tempfile.mkstemp(suffix=".db")[1])
+    tmp.write_bytes(fake.store[key])
+    with sqlite3.connect(str(tmp)) as conn:
+        row = conn.execute(
+            "SELECT subject FROM lessons WHERE group_name=?", ("101-ЛЛГ-з26",)
+        ).fetchone()
+    assert row is not None and row[0] == "Фізика"
 
-    existing_db = tmp_path / "existing.db"
-    _make_sample_db(existing_db, [("Current1", "05.12.2026"), ("Current2", "06.12.2026")])
 
-    res = restore_mod.restore_latest(
-        db_path=existing_db, bucket="test-bucket", prefix="backups", force=False
-    )
-    assert res is None
-    assert _count_rows(existing_db) == 2
+def test_restore_pulls_latest_when_local_empty(monkeypatch):
+    """On a fresh container (empty local DB), restore_if_empty downloads the
+    newest backup and the lesson it held becomes queryable locally."""
+    _fresh_db(monkeypatch)
+    _seed_one_lesson()
+    _enable_backup(monkeypatch)
+    # Produce a backup to restore from.
+    backup.backup_database(reason="sync")
 
-    res_force = restore_mod.restore_latest(
-        db_path=existing_db, bucket="test-bucket", prefix="backups", force=True
-    )
-    assert res_force is not None
-    assert _count_rows(existing_db) == 1
+    # Simulate a redeploy: wipe the local DB file entirely.
+    database.DB_PATH.unlink()
+    # init_db recreates an empty file; restore then overwrites it.
+    database.init_db()
+    assert backup.restore_if_empty() is True
+
+    with database.get_connection() as conn:
+        count = conn.execute("SELECT COUNT(*) FROM lessons").fetchone()[0]
+    assert count == 1
+
+
+def test_restore_skips_when_local_has_data(monkeypatch):
+    """If the local DB already has rows (graceful restart), restore must be a
+    no-op so we don't overwrite newer local data with a stale backup."""
+    _fresh_db(monkeypatch)
+    _seed_one_lesson()
+    fake = _enable_backup(monkeypatch)
+    backup.backup_database(reason="sync")
+    # Local still has the lesson → restore should refuse and return False.
+    assert backup.restore_if_empty() is False
+    assert fake.store  # bucket untouched by the restore attempt
+
+
+def test_prune_keeps_only_recent(monkeypatch):
+    """With BACKUP_KEEP=2, after a third upload only the two newest remain."""
+    _fresh_db(monkeypatch)
+    _seed_one_lesson()
+    monkeypatch.setattr(backup, "_KEEP", 2)
+    fake = _enable_backup(monkeypatch)
+    for reason in ("a", "b", "c"):
+        backup.backup_database(reason=reason)
+    assert len(fake.store) == 2
+    # The oldest ("a") should have been pruned.
+    remaining = sorted(fake.store)
+    assert not any(k.endswith("-a.db") for k in remaining)
