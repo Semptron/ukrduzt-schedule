@@ -224,13 +224,20 @@ jobs:
               manifest.write_text(text, encoding="utf-8")
           PY
 
-      - name: Configure Android SDK 36, namespace, and WorkManager in app/build.gradle
+      - name: Configure Android SDK 37 (compile) / 36 (target), namespace, and WorkManager in app/build.gradle
         run: |
           python3 - <<'PY'
           import re
           from pathlib import Path
 
-          COMPILE_SDK = "36"
+          # compileSdk bumped to 37 because androidx.core:core-ktx:1.19.0
+          # (pulled in transitively by package_info_plus 10.x /
+          # flutter_local_notifications 23.x / sentry_flutter 10.x) requires
+          # AAR metadata compileSdk >= 37. targetSdk stays at 36 so this hotfix
+          # only re-enables compilation and does NOT opt the app into Android 16
+          # (API 37) runtime behavior changes (edge-to-edge, foreground-service
+          # restrictions, etc.) -- bump targetSdk separately after testing.
+          COMPILE_SDK = "37"
           TARGET_SDK = "36"
 
           android_dir = Path("ukrduzt_app/android")
@@ -569,18 +576,20 @@ jobs:
           echo "Updated gradle-wrapper.properties:"
           cat android/gradle/wrapper/gradle-wrapper.properties
 
-      - name: Force compileSdk 36 and fix flutter references in plugin Android Gradle files
+      - name: Force compileSdk 37 and fix flutter references in plugin Android Gradle files
         run: |
           set -e
           python3 <<'PY'
           import re
           from pathlib import Path
 
-          # Match the defaults Flutter 3.50 ships (FlutterExtension.kt):
+          # Flutter 3.50 ships (FlutterExtension.kt) defaults of
           # compileSdkVersion/targetSdkVersion = 36, minSdkVersion = 24,
-          # ndkVersion = "28.2.13676358". Forcing plugins to these values keeps
-          # them in sync with the app when a plugin declares an older SDK.
-          COMPILE_SDK = "36"
+          # ndkVersion = "28.2.13676358". We force plugins' compileSdk up to 37
+          # (matching the app) so their own :library:checkReleaseAarMetadata
+          # tasks also pass against androidx.core:core-ktx:1.19.0; targetSdk and
+          # minSdk stay at Flutter's defaults.
+          COMPILE_SDK = "37"
           TARGET_SDK = "36"
           MIN_SDK = "24"
           NDK_VERSION = '"28.2.13676358"'
