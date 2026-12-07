@@ -3,7 +3,7 @@
 > Розклад навчальних пар для студентів заочних груп Українського державного університету залізничного транспорту (УкрДУЗТ).
 
 [![Backend CI](https://img.shields.io/badge/backend-CI-python%203.13-blue)](.github/workflows/backend-ci.yml)
-[![Build APK](https://img.shields.io/badge/flutter-3.50-02569B)](.github/workflows/build-apk.yml)
+[![Build APK](https://img.shields.io/badge/flutter-3.24-02569B)](.github/workflows/build-apk.yml)
 [![Deploy](https://img.shields.io/badge/deploy-Render%20free-frankfurt-success)](render.yaml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -142,7 +142,7 @@ Backend розгорнуто на Render (free plan, регіон Frankfurt) з�
 │   └── test/                      # Flutter‑тести
 ├── .github/
 │   ├── workflows/backend-ci.yml   # pytest + coverage на Python 3.13
-│   ├── workflows/build-apk.yml    # Flutter 3.50, split‑per‑ABI APK + віджет
+│   ├── workflows/build-apk.yml    # Flutter 3.24, split‑per‑ABI APK + віджет
 │   └── dependabot.yml             # Автооновлення залежностей
 ├── Dockerfile                     # Root‑level fallback Dockerfile
 ├── render.yaml                    # Render Blueprint (rootDir: backend)
@@ -164,10 +164,10 @@ Backend розгорнуто на Render (free plan, регіон Frankfurt) з�
 | Резерв. копія    | boto3 → S3‑сумісний бакет (Supabase Storage / Cloudflare R2 / MinIO)                        |
 | Rate limiting    | slowapi (per‑IP: 60/хв читання, 5/хв sync, 30/хв parse, 10/хв upload, 120/хв widget)       |
 | Часовий пояс     | `zoneinfo.ZoneInfo("Europe/Kyiv")`, tzdata                                                  |
-| Мобільний клієнт | Flutter 3.50 / Dart ≥3.6, Material 3                                                       |
+| Мобільний клієнт | Flutter 3.24 / Dart ≥3.5, Material 3                                                       |
 | Нагадування      | flutter_local_notifications + timezone                                                      |
 | Crash‑репорти    | sentry_flutter (no‑op без `SENTRY_DSN`)                                                     |
-| Deep links       | app_links 7.x (`ukrduzt://group/<id>`)                                                      |
+| Deep links       | app_links 6.4.1 (`ukrduzt://group/<id>`)                                                    |
 | Віджет           | Kotlin, AppWidgetProvider, WorkManager, RemoteViews                                          |
 | CI/CD            | GitHub Actions (backend‑ci, build‑apk), Dependabot                                          |
 | Деплой           | Render Blueprint (render.yaml), Docker, регіон Frankfurt                                    |
@@ -261,7 +261,7 @@ Backend розгорнуто на Render (free plan, регіон Frankfurt) з�
 
 `api_config.dart` централізує мережеву конфігурацію: `kApiBaseUrl` (overridable через `--dart-define=API_BASE_URL=...`), таймаути (`kMetadataTimeout=15s`, `kScheduleTimeout=30s`), enum `ScheduleSource { portal, manual, all }`. Кеш SharedPreferences (`ukrduzt_schedule_cache_<group>`) дозволяє офлайн‑перегляд.
 
-> **Нотатка про CI:** у репозиторії немає повного Flutter‑проєкту. CI‑воркфлоу `build-apk.yml` створює його на льоту через `flutter create --org ua.edu.kart.schedule`, копіює Dart‑файли з `flutter/`, зливає залежності з `flutter/pubspec.yaml`, реєструє дип‑лінк `ukrduzt://` та віджет у `AndroidManifest.xml`, виставляє `compileSdk/targetSdk = 36`, вмикає core library desugaring і збирає split‑per‑ABI release APK.
+> **Нотатка про CI:** у репозиторії немає повного Flutter‑проєкту. CI‑воркфлоу `build-apk.yml` створює його на льоту через `flutter create --org ua.edu.kart.schedule`, копіює Dart‑файли з `flutter/`, зливає залежності з `flutter/pubspec.yaml`, реєструє дип‑лінк `ukrduzt://` та віджет у `AndroidManifest.xml`, виставляє `compileSdk/targetSdk = 34`, вмикає core library desugaring і збирає split‑per‑ABI release APK.
 
 ---
 
@@ -284,10 +284,10 @@ Backend розгорнуто на Render (free plan, регіон Frankfurt) з�
 - `concurrency.cancel-in-progress` для одного ref.
 
 **`build-apk.yml`** — запускається на push у `main` та вручну:
-- Java 21 (Temurin) + Flutter 3.50 з кешуванням Gradle/pub;
+- Java 17 (Temurin) + Flutter 3.24 з кешуванням Gradle/pub;
 - створює Flutter‑проєкт, зливає залежності, патчить `AndroidManifest.xml` (INTERNET permission, дип‑лінк, receiver віджета);
 - decode підписувального keystore з секретів, конфігурує release signing у `build.gradle`;
-- `flutter analyze --no-fatal-infos` + `flutter test`;
+- `flutter analyze --no-fatal-infos --no-fatal-warnings` (неблокуючий) + `flutter test`;
 - `flutter build apk --release --split-per-abi` з ретраями на транзієнтні Maven‑помилки (429/5xx);
 - перейменовує APK у `ukrduzt-<sha>-<abi>.apk` та завантажує як артефакт.
 
