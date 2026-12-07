@@ -4,13 +4,12 @@
 # This exists so the image still builds if Render (or any other host) ignores
 # render.yaml and uses the repository root as both the Docker build context and
 # the Dockerfile path. The primary, canonical build path is render.yaml with
-# rootDir: backend/ + backend/Dockerfile; this file is the safety net described
-# in docs/changes.md #39.
+# rootDir: backend/ + backend/Dockerfile; this file is the safety net.
 #
 # Build context: repository root. The COPY instructions reach into backend/
 # explicitly so the runtime image is identical to what backend/Dockerfile
 # produces (same uvicorn main:app entrypoint, same ENV/HEALTHCHECK, same
-# non-root uid 10001). The root .dockerignore keeps flutter/, docs/, .github/,
+# non-root uid 10001). The root .dockerignore keeps flutter/, .github/,
 # tests/ and caches out of the runtime image.
 
 FROM python:3.13-slim AS builder
@@ -39,8 +38,8 @@ COPY --from=builder --chown=app:app /root/.local /home/app/.local
 # the runtime Python code).
 COPY --chown=app:app backend/ .
 
-RUN mkdir -p /app/data /app/downloads \
- && chown -R app:app /app/data /app/downloads \
+RUN mkdir -p /app/data \
+ && chown -R app:app /app/data \
  && chmod +x /app/docker-entrypoint.sh
 
 ENV PATH=/home/app/.local/bin:$PATH \
