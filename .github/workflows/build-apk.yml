@@ -689,3 +689,36 @@ jobs:
           name: ukrduzt-schedule-apk-${{ github.sha }}
           path: ukrduzt_app/build/app/outputs/flutter-apk/ukrduzt-*.apk
           if-no-files-found: error
+
+      # ---------------------------------------------------------------------------
+      # Debug APK — for crash bisection only.
+      # `flutter build apk --debug` does NOT run R8/ProGuard and uses Flutter's
+      # debug runtime (assertions on, JIT). If the release APK crashes on
+      # launch but this debug APK works on the SAME phone, the crash is
+      # release-only → R8/ProGuard stripping or a release-runtime issue, and
+      # we need ProGuard keep rules, not a code change. If the debug APK ALSO
+      # crashes, it's a Dart/logic/manifest issue and we need `adb logcat`.
+      # Install it like the release one (Settings → install unknown apps).
+      # ---------------------------------------------------------------------------
+      - name: Build debug APK (no R8 — crash bisection)
+        working-directory: ukrduzt_app
+        run: |
+          set -e
+          flutter build apk --debug 2>&1 | tee debug_build.log
+          short="${{ github.sha }}"
+          short="${short:0:7}"
+          out_dir="build/app/outputs/flutter-apk"
+          ls -la "$out_dir"/app-*-debug.apk || true
+          for apk in "$out_dir"/app-*-debug.apk; do
+            [ -e "$apk" ] || continue
+            abi=$(basename "$apk" | sed -E 's/^app-(.+)-debug\.apk$/\1/')
+            mv "$apk" "$out_dir/ukrduzt-${short}-debug-${abi}.apk"
+          done
+          ls -la "$out_dir"/ukrduzt-*-debug-*.apk
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ukrduzt-schedule-debug-apk-${{ github.sha }}
+          path: ukrduzt_app/build/app/outputs/flutter-apk/ukrduzt-*-debug-*.apk
+          if-no-files-found: warn
