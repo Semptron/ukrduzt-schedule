@@ -47,8 +47,6 @@ def _reset_sync_state(monkeypatch) -> Iterator[None]:
     main._initial_sync_done = False
     main._last_sync_stats = None
     main._last_sync_error = None
-    # Make run_sync a fast no-op by default; individual tests override this
-    # with a blocking variant to exercise the "sync in flight" code paths.
     monkeypatch.setattr(
         main,
         "run_sync",
@@ -59,8 +57,6 @@ def _reset_sync_state(monkeypatch) -> Iterator[None]:
             "parsed_lessons": 0,
         },
     )
-    # Stop the lifespan background loop and the immediate first sync from
-    # interfering — tests drive sync state explicitly via POST /api/v1/sync.
     monkeypatch.setattr(main, "SYNC_INTERVAL_SECONDS", 10_000)
     monkeypatch.setattr(main, "_start_sync", lambda force=False: False)
     yield
@@ -78,7 +74,6 @@ def test_sync_token_guards_force(monkeypatch):
     with TestClient(main.app) as client:
         resp = client.post("/api/v1/sync?force=true")
         assert resp.status_code == 403
-        # Non-force sync is still allowed without a token.
         resp2 = client.post("/api/v1/sync")
         assert resp2.status_code == 202
 
@@ -228,11 +223,6 @@ def test_health_reports_running_flag(monkeypatch):
         release.set()
 
 
-# ---------------------------------------------------------------------------
-# Manual schedule upload
-# ---------------------------------------------------------------------------
-
-
 def _build_minimal_pdf() -> bytes:
     stream_text = (
         "BT /F1 12 Tf 20 100 Td (101-LLG-326 24.11.2026) Tj "
@@ -265,7 +255,6 @@ _MINIMAL_PDF_BYTES = _build_minimal_pdf()
 
 @pytest.fixture
 def _isolated_db(tmp_path: Path, monkeypatch) -> Path:
-    """Point database.DB_PATH and the parser at a throwaway SQLite file."""
     db_path = tmp_path / "test_schedule.db"
     monkeypatch.setattr(database, "DB_PATH", db_path)
     monkeypatch.setattr(main, "init_db", database.init_db, raising=False)
@@ -274,7 +263,6 @@ def _isolated_db(tmp_path: Path, monkeypatch) -> Path:
 
 
 def _uploads_client(monkeypatch, with_token: str | None = None):
-    """Return a TestClient whose lifespan won't hit the network."""
     if with_token is not None:
         monkeypatch.setattr(main, "SYNC_TOKEN", with_token, raising=False)
     return TestClient(main.app)
@@ -353,10 +341,6 @@ def test_upload_then_list_then_delete(monkeypatch, _isolated_db):
         again = client.delete(f"/api/v1/admin/uploads/{manual_id}")
         assert again.status_code == 404
 
-
-# ---------------------------------------------------------------------------
-# POST /api/v1/parse-pdf
-# ---------------------------------------------------------------------------
 
 _REAL_FIXTURE = Path(__file__).parent / "fixtures" / "meh_1kurs_24.11-02.12.2026.pdf"
 
@@ -508,11 +492,6 @@ def test_manual_overrides_portal_in_query(monkeypatch, _isolated_db):
         client.delete(f"/api/v1/admin/uploads/{manual_id}")
         rows_after = database.query_lessons(group="101-LLG-326", date="24.11.2026")
         assert any(r.get("source_type") == "portal" for r in rows_after)
-
-
-# ---------------------------------------------------------------------------
-# Source filtering (?source=portal|manual|all) for /groups, /teachers, /schedule
-# ---------------------------------------------------------------------------
 
 
 def _seed_two_sources():
