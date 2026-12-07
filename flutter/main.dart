@@ -25,7 +25,7 @@ class UkrduztCorrespondenceApp extends StatelessWidget {
     const darkCard = Color(0xFF171D2D);
 
     return MaterialApp(
-      title: 'УкрДУЗТ \u2022 Заочний розклад',
+      title: 'УкрДУЗТ Розклад',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
