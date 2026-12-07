@@ -7,12 +7,10 @@ publish_to: 'none'
 version: 1.0.0+1
 
 environment:
-  # Dart 3.6 ships with Flutter 3.27; app_links 7.x and package_info_plus 9.x
-  # need Flutter 3.38+, so the floor is set there. CI pins flutter-version:
-  # '3.38.0' (see .github/workflows/build-apk.yml) — bump it when a newer
-  # stable ships.
-  sdk: '>=3.6.0 <4.0.0'
-  flutter: '>=3.38.0'
+  # app_links 7.x requires Dart 3.12 / Flutter 3.44 or newer. CI pins a stable
+  # Flutter release that satisfies the resolved dependency constraints.
+  sdk: '>=3.12.0 <4.0.0'
+  flutter: '>=3.44.0'
 
 dependencies:
   flutter:

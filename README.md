@@ -1032,9 +1032,9 @@ uid 10001. `requirements.txt` — точна копія `backend/requirements.tx
 
 ## Залежності — актуальні версії
 
-- **Flutter** 3.24.5 → **3.38.0** (CI `subosito/flutter-action@v2`,
-  `flutter-version: '3.38.0'`); Java 17 → **21** (temurin). Це розблокувало
-  `app_links ^7.0.0` (раніше `<7.0.0`, бо 7.x потребує Flutter 3.38+) і
+- **Flutter** 3.24.5 → **3.50.2** (CI `subosito/flutter-action@v2`,
+  `flutter-version: '3.50.2'`); Java 17 → **21** (temurin). Це розблокувало
+  `app_links ^7.0.0` (раніше `<7.0.0`, бо 7.x потребує новішого Dart/Flutter) і
   `package_info_plus ^9.0.0` (раніше `^8.3.0`).
 - **`flutter/pubspec.yaml`** — тепер повний canonical-файл (name, environment,
   dependencies, dev_dependencies) замість фрагмента-сніпета (видалено). CI-крок
