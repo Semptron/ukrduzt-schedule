@@ -40,12 +40,22 @@ htmlcov/
 .tox/
 .mypy_cache/
 .ruff_cache/
+*.log
+.env
+.env.*
 
-# Runtime data (the seed DB is committed; ignore journals and fresh builds).
+# Runtime data. The seed DB backend/data/schedule.db IS committed on purpose
+# (instant first-boot data before the portal sync runs; init_db() creates the
+# schema with CREATE TABLE IF NOT EXISTS so it is never overwritten). Ignore
+# journals, WAL/SHM, backups, and everything under downloads/ so transient
+# runtime files never enter history.
 backend/data/*.db-journal
 backend/data/*.db-wal
 backend/data/*.db-shm
+backend/data/*.db.bak
+backend/data/*.db.bkp
 backend/downloads/
+downloads/
 
 # ---- IDE / OS ----
 .idea/

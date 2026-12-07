@@ -26,7 +26,7 @@ import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
-from tzutil import to_ics_utc
+from ics import build_vevent
 from typing import Any
 
 from fastapi import (
@@ -539,10 +539,15 @@ async def parse_pdf_for_self(
     all_lessons = sanitize_lessons(bundle.get("lessons") or [])
     warnings = bundle.get("warnings") or []
     if not all_lessons:
+        # Surface the parser's structural diagnostic (scan vs non-standard
+        # layout) when available, so the curator sees why nothing was found.
+        diagnostic = next(
+            (w.get("reason") for w in warnings if not w.get("date")), None
+        )
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="У файлі не знайдено жодної пари. Перевірте, що це розклад, "
-            "а не графік навчального процесу.",
+            detail=diagnostic
+            or "У файлі не знайдено жодної пари. Перевірте, що це розклад, а не графік навчального процесу.",
         )
 
     # Групи з повного (не відфільтрованого) розбору — щоб студент бачив, які
@@ -565,6 +570,7 @@ async def parse_pdf_for_self(
         content={
             "items": items,
             "warnings_count": len(warnings),
+            "warnings": [w.get("reason") for w in warnings],
             "groups": groups_found,
             "original_name": original_name,
             # None when the schedule is current/future; a Ukrainian warning
@@ -603,22 +609,9 @@ def get_widget(
     return payload
 
 
-def _escape_ics(value: str) -> str:
-    """Escape a string for an iCalendar property value (RFC 5545 §3.3.11)."""
-    if not value:
-        return ""
-    return (
-        value.replace("\\", "\\\\")
-        .replace(";", "\\;")
-        .replace(",", "\\,")
-        .replace("\n", "\\n")
-        .replace("\r", "")
-    )
-
-
-# iCalendar timestamps are emitted as UTC (Z) via tzutil.to_ics_utc, which
-# localizes naive Kyiv wallclock to Europe/Kyiv first so DST (UTC+2 winter /
-# UTC+3 summer) is applied correctly — a fixed -2h would be wrong in summer.
+# iCalendar VEVENT assembly + escaping live in ics.py (build_vevent). Times
+# are Kyiv wallclock; ics.py uses tzutil.to_ics_utc to localize to Europe/Kyiv
+# before converting to UTC, so DST (UTC+2 winter / UTC+3 summer) is correct.
 
 
 @app.get("/api/v1/schedule.ics")
@@ -682,43 +675,7 @@ def get_schedule_ics(
         "METHOD:PUBLISH",
     ]
     for it in items:
-        d_raw = (it.get("date") or "").strip()
-        ts = (it.get("time_start") or "").strip()
-        te = (it.get("time_end") or "").strip()
-        try:
-            d_obj = datetime.strptime(d_raw, "%d.%m.%Y")
-        except ValueError:
-            continue
-        try:
-            sh, sm = map(int, ts.split(":"))
-            eh, em = map(int, te.split(":"))
-        except (ValueError, AttributeError):
-            continue
-        start = d_obj.replace(hour=sh, minute=sm)
-        end = d_obj.replace(hour=eh, minute=em)
-        subject = it.get("subject") or "Пара"
-        ltype = (it.get("lesson_type") or "").strip()
-        room = (it.get("room") or "").strip()
-        teacher_name = (it.get("teacher") or "").strip()
-        group_name = (it.get("group_name") or clean_group or "").strip()
-        lnum = it.get("lesson_number")
-        type_suffix = f" ({ltype})" if ltype else ""
-        desc_parts = [p for p in [
-            f"Викладач: {teacher_name}" if teacher_name else "",
-            f"Аудиторія: {room}" if room else "",
-            f"Група: {group_name}" if group_name else "",
-        ] if p]
-        lines += [
-            "BEGIN:VEVENT",
-            f"UID:ukrduzt-{d_raw}-{lnum}-{group_name}@ukrduzt",
-            f"DTSTAMP:{stamp}",
-            f"DTSTART:{to_ics_utc(start)}",
-            f"DTEND:{to_ics_utc(end)}",
-            f"SUMMARY:{_escape_ics(subject)}{type_suffix}",
-            f"LOCATION:{_escape_ics(room)}",
-            f"DESCRIPTION:{_escape_ics(' / '.join(desc_parts))}",
-            "END:VEVENT",
-        ]
+        lines += build_vevent(it, clean_group=clean_group, stamp=stamp)
     lines.append("END:VCALENDAR")
 
     # Return a PlainTextResponse with the canonical iCalendar media type.
@@ -897,9 +854,15 @@ async def upload_manual_schedule(
     lessons = sanitize_lessons(bundle.get("lessons") or [])
     warnings = bundle.get("warnings") or []
     if not lessons:
+        # Surface the parser's structural diagnostic (scan vs non-standard
+        # layout) when available, so the curator sees why nothing was found.
+        diagnostic = next(
+            (w.get("reason") for w in warnings if not w.get("date")), None
+        )
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="У файлі не знайдено жодної пари. Перевірте, що це розклад, а не графік навчального процесу.",
+            detail=diagnostic
+            or "У файлі не знайдено жодної пари. Перевірте, що це розклад, а не графік навчального процесу.",
         )
 
     file_hash = sha256_bytes(raw)
@@ -931,6 +894,7 @@ async def upload_manual_schedule(
             "source_url": result["source_url"],
             "lessons_added": result["lessons"],
             "warnings_count": len(warnings),
+            "warnings": [w.get("reason") for w in warnings],
             "original_name": original_name,
             "note": note,
         },
