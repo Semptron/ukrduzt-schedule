@@ -263,7 +263,7 @@ jobs:
               manifest.write_text(text, encoding="utf-8")
           PY
 
-      - name: Configure Android SDK 35, namespace, and WorkManager in app Gradle file
+      - name: Configure Android SDK 36, namespace, and Android dependencies
         run: |
           python3 - <<'PY'
           import re
@@ -279,8 +279,15 @@ jobs:
           gradle = app_gradle.read_text(encoding="utf-8")
 
           if use_kotlin_dsl:
-              gradle = re.sub(r"(?m)^(\s*compileSdk\s*=\s*).+$", r"\g<1>35", gradle)
+              gradle = re.sub(r"(?m)^(\s*compileSdk\s*=\s*).+$", r"\g<1>36", gradle)
               gradle = re.sub(r"(?m)^(\s*targetSdk\s*=\s*).+$", r"\g<1>35", gradle)
+              if not re.search(r"\bisCoreLibraryDesugaringEnabled\s*=", gradle):
+                  gradle = re.sub(
+                      r"(\bcompileOptions\s*\{)",
+                      r"\1\n        isCoreLibraryDesugaringEnabled = true",
+                      gradle,
+                      count=1,
+                  )
               gradle = re.sub(
                   r'(?m)^(\s*namespace\s*=\s*).+$',
                   r'\g<1>"ua.edu.kart.schedule"',
@@ -298,12 +305,27 @@ jobs:
               work_dep = '    implementation("androidx.work:work-runtime-ktx:2.9.1")'
               if "work-runtime-ktx" not in gradle:
                   gradle += "\ndependencies {\n" + work_dep + "\n}\n"
+              desugar_dep = '    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")'
+              if "desugar_jdk_libs" not in gradle:
+                  gradle = re.sub(
+                      r"(dependencies\s*\{)",
+                      r"\1\n" + desugar_dep,
+                      gradle,
+                      count=1,
+                  )
           else:
-              gradle = re.sub(r"(\bcompileSdk\s*=\s*)[^\r\n]+", r"\g<1>35", gradle)
-              gradle = re.sub(r"(\bcompileSdkVersion\s+)[^\r\n]+", r"\g<1>35", gradle)
+              gradle = re.sub(r"(\bcompileSdk\s*=\s*)[^\r\n]+", r"\g<1>36", gradle)
+              gradle = re.sub(r"(\bcompileSdkVersion\s+)[^\r\n]+", r"\g<1>36", gradle)
               gradle = re.sub(r"(\btargetSdk\s*=\s*)[^\r\n]+", r"\g<1>35", gradle)
               gradle = re.sub(r"(\btargetSdkVersion\s+)[^\r\n]+", r"\g<1>35", gradle)
 
+              if not re.search(r"\bcoreLibraryDesugaringEnabled\s+true", gradle):
+                  gradle = re.sub(
+                      r"(\bcompileOptions\s*\{)",
+                      r"\1\n        coreLibraryDesugaringEnabled true",
+                      gradle,
+                      count=1,
+                  )
               if re.search(r'\bnamespace\s*[=\s]+["\'][^"\']+["\']', gradle):
                   gradle = re.sub(
                       r'\bnamespace\s*[=\s]+["\'][^"\']+["\']',
@@ -331,12 +353,21 @@ jobs:
                   else:
                       gradle += "\ndependencies {\n" + work_dep + "\n}\n"
 
+              desugar_dep = "    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'"
+              if "desugar_jdk_libs" not in gradle:
+                  gradle = re.sub(
+                      r"(dependencies\s*\{)",
+                      r"\1\n" + desugar_dep,
+                      gradle,
+                      count=1,
+                  )
+
           app_gradle.write_text(gradle, encoding="utf-8")
 
           gradle_props = android_dir / "gradle.properties"
           if gradle_props.exists():
               gptxt = gradle_props.read_text(encoding="utf-8")
-              gptxt = re.sub(r"^(\s*android\.compileSdk\s*=\s*)\d+", r"\g<1>35", gptxt, flags=re.M)
+              gptxt = re.sub(r"^(\s*android\.compileSdk\s*=\s*)\d+", r"\g<1>36", gptxt, flags=re.M)
               gptxt = re.sub(r"^(\s*android\.targetSdk\s*=\s*)\d+", r"\g<1>35", gptxt, flags=re.M)
               gradle_props.write_text(gptxt, encoding="utf-8")
 
@@ -348,11 +379,11 @@ jobs:
                   def androidExt = sub.extensions.findByName("android")
                   if (androidExt != null) {
                       if (!androidExt.hasProperty("compileSdkVersion") || androidExt.compileSdkVersion == null) {
-                          androidExt.compileSdkVersion = 35
+                          androidExt.compileSdkVersion = 36
                       }
                       if (!androidExt.ext.has("flutter")) {
                           androidExt.ext.set("flutter", [
-                              compileSdkVersion: 35,
+                              compileSdkVersion: 36,
                               minSdkVersion: 21,
                               targetSdkVersion: 35,
                               ndkVersion: ""
