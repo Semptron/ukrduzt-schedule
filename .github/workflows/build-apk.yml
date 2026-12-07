@@ -19,31 +19,31 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
-          java-version: '17' # ВИКОРИСТОВУЄМО JAVA 17, ЩОБ УНИКНУТИ БАГУ jlink З ANDROID SDK 34
+          java-version: '17' # Java 17: вимагає package_info_plus 10.x та сумісне з Android Gradle Plugin 8.x
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.0'
+          flutter-version: '3.50.2'
           cache: true
 
       - name: Cache Gradle and pub
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
             ukrduzt_app/.dart_tool
             ukrduzt_app/build
-          key: ${{ runner.os }}-gradle-pub-v20-${{ hashFiles('.github/workflows/build-apk.yml', 'flutter/**', '**/pubspec.yaml') }}
+          key: ${{ runner.os }}-gradle-pub-v21-${{ hashFiles('.github/workflows/build-apk.yml', 'flutter/**', '**/pubspec.yaml') }}
           restore-keys: |
-            ${{ runner.os }}-gradle-pub-v20-
+            ${{ runner.os }}-gradle-pub-v21-
 
       - name: Create Flutter project and copy app files
         run: |
@@ -224,14 +224,14 @@ jobs:
               manifest.write_text(text, encoding="utf-8")
           PY
 
-      - name: Configure Android SDK 34, namespace, and WorkManager in app/build.gradle
+      - name: Configure Android SDK 36, namespace, and WorkManager in app/build.gradle
         run: |
           python3 - <<'PY'
           import re
           from pathlib import Path
 
-          COMPILE_SDK = "34"
-          TARGET_SDK = "34"
+          COMPILE_SDK = "36"
+          TARGET_SDK = "36"
 
           android_dir = Path("ukrduzt_app/android")
           app_gradle = android_dir / "app/build.gradle"
@@ -269,9 +269,9 @@ jobs:
               )
 
           work_dep = (
-              '    implementation("androidx.work:work-runtime-ktx:2.9.1")'
+              '    implementation("androidx.work:work-runtime-ktx:2.10.0")'
               if is_kts
-              else "    implementation 'androidx.work:work-runtime-ktx:2.9.1'"
+              else "    implementation 'androidx.work:work-runtime-ktx:2.10.0'"
           )
           if "work-runtime-ktx" not in gradle:
               if re.search(r"dependencies\s*\{", gradle):
@@ -325,9 +325,9 @@ jobs:
                   )
 
           desugar_dep = (
-              '    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")'
+              '    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")'
               if is_kts
-              else "    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'"
+              else "    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'"
           )
           if "desugar_jdk_libs" not in gradle:
               if re.search(r"dependencies\s*\{", gradle):
@@ -561,20 +561,29 @@ jobs:
           set -e
           flutter pub get
 
-      - name: Upgrade Gradle to 8.5 (Stable and compatible with Java 17/21 and Android SDK 34)
+      - name: Upgrade Gradle to 9.5.0 (matches Flutter 3.50's AGP 9.3.1 requirement)
         working-directory: ukrduzt_app
         run: |
-          echo "Upgrading Gradle wrapper to 8.5..."
-          sed -i 's|distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-8.5-bin.zip|' android/gradle/wrapper/gradle-wrapper.properties
+          echo "Upgrading Gradle wrapper to 9.5.0..."
+          sed -i 's|distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-9.5.0-bin.zip|' android/gradle/wrapper/gradle-wrapper.properties
           echo "Updated gradle-wrapper.properties:"
           cat android/gradle/wrapper/gradle-wrapper.properties
 
-      - name: Force compileSdk 34 and fix flutter references in plugin Android Gradle files
+      - name: Force compileSdk 36 and fix flutter references in plugin Android Gradle files
         run: |
           set -e
           python3 <<'PY'
           import re
           from pathlib import Path
+
+          # Match the defaults Flutter 3.50 ships (FlutterExtension.kt):
+          # compileSdkVersion/targetSdkVersion = 36, minSdkVersion = 24,
+          # ndkVersion = "28.2.13676358". Forcing plugins to these values keeps
+          # them in sync with the app when a plugin declares an older SDK.
+          COMPILE_SDK = "36"
+          TARGET_SDK = "36"
+          MIN_SDK = "24"
+          NDK_VERSION = '"28.2.13676358"'
 
           roots = [
               Path.home() / ".pub-cache",
@@ -589,19 +598,19 @@ jobs:
                   for path in root.glob(pattern):
                       text = path.read_text(encoding="utf-8", errors="ignore")
                       orig = text
-                      
+
                       # Fix "Could not get unknown property 'flutter'" in plugins
-                      text = re.sub(r"flutter\.compileSdkVersion", "34", text)
-                      text = re.sub(r"flutter\.targetSdkVersion", "34", text)
-                      text = re.sub(r"flutter\.ndkVersion", '"25.1.8937393"', text)
-                      text = re.sub(r"flutter\.minSdkVersion", "21", text)
+                      text = re.sub(r"flutter\.compileSdkVersion", COMPILE_SDK, text)
+                      text = re.sub(r"flutter\.targetSdkVersion", TARGET_SDK, text)
+                      text = re.sub(r"flutter\.ndkVersion", NDK_VERSION, text)
+                      text = re.sub(r"flutter\.minSdkVersion", MIN_SDK, text)
                       text = re.sub(r"flutter\.versionCode", "1", text)
                       text = re.sub(r"flutter\.versionName", '"1.0"', text)
-                      
-                      text = re.sub(r"compileSdkVersion\s*\d+", "compileSdkVersion 34", text)
-                      text = re.sub(r"\bcompileSdk\s*=\s*\d+", "compileSdk = 34", text)
-                      text = re.sub(r"\bcompileSdk\s+\d+", "compileSdk 34", text)
-                      
+
+                      text = re.sub(r"compileSdkVersion\s*\d+", f"compileSdkVersion {COMPILE_SDK}", text)
+                      text = re.sub(r"\bcompileSdk\s*=\s*\d+", f"compileSdk = {COMPILE_SDK}", text)
+                      text = re.sub(r"\bcompileSdk\s+\d+", f"compileSdk {COMPILE_SDK}", text)
+
                       if text != orig:
                           path.write_text(text, encoding="utf-8")
                           changed += 1
@@ -666,7 +675,7 @@ jobs:
           ls -la "$out_dir"/ukrduzt-*.apk
 
       - name: Upload APK artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ukrduzt-schedule-apk-${{ github.sha }}
           path: ukrduzt_app/build/app/outputs/flutter-apk/ukrduzt-*.apk
