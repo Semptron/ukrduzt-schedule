@@ -30,6 +30,14 @@ dependencies:
   timezone: ^0.10.0
   sentry_flutter: ^9.0.0
 
+  # package_info_plus підтягується транзитивно через sentry_flutter
+  # (обмеження '>=1.0.0'). Пінуємо до 8.1.2, бо 9.x shipping'ує
+  # kotlin-stdlib 2.2.0, який Kotlin Gradle plugin проєкту (1.7.x) не може
+  # скомпілювати ('incompatible version of Kotlin ... expected 1.7.1').
+  # 8.1.2 використовує kotlin-stdlib 1.7.22 — сумісно. В самому застосунку
+  # package_info_plus напряму не імпортується; це лише транзитивний пін.
+  package_info_plus: 8.1.2
+
   # Використовуємо 6.4.1, оскільки 7.x вимагає неіснуючий Dart >=3.10.0
   app_links: ^6.4.1
 
