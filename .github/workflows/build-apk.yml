@@ -25,7 +25,7 @@ jobs:
         uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
-          java-version: '17' # Java 17: вимагає package_info_plus 10.x та сумісне з Android Gradle Plugin 8.x
+          java-version: '17'
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -41,9 +41,9 @@ jobs:
             ~/.gradle/wrapper
             ukrduzt_app/.dart_tool
             ukrduzt_app/build
-          key: ${{ runner.os }}-gradle-pub-v22-${{ hashFiles('.github/workflows/build-apk.yml', '.github/workflows/build-apk_3.yml', 'flutter/**', '**/pubspec.yaml') }}
+          key: ${{ runner.os }}-gradle-pub-v23-${{ hashFiles('.github/workflows/build-apk.yml', 'flutter/**', '**/pubspec.yaml') }}
           restore-keys: |
-            ${{ runner.os }}-gradle-pub-v22-
+            ${{ runner.os }}-gradle-pub-v23-
 
       - name: Create Flutter project and copy app files
         run: |
@@ -230,13 +230,6 @@ jobs:
           import re
           from pathlib import Path
 
-          # compileSdk bumped to 37 because androidx.core:core-ktx:1.19.0
-          # (pulled in transitively by package_info_plus 10.x /
-          # flutter_local_notifications 23.x / sentry_flutter 10.x) requires
-          # AAR metadata compileSdk >= 37. targetSdk stays at 36 so this hotfix
-          # only re-enables compilation and does NOT opt the app into Android 16
-          # (API 37) runtime behavior changes (edge-to-edge, foreground-service
-          # restrictions, etc.) -- bump targetSdk separately after testing.
           COMPILE_SDK = "37"
           TARGET_SDK = "36"
 
@@ -248,7 +241,6 @@ jobs:
               app_gradle = app_gradle_kts
 
           if not app_gradle.exists():
-              print("android dir contents:", list(android_dir.rglob("*")) if android_dir.exists() else "missing android_dir")
               raise FileNotFoundError(f"Neither build.gradle nor build.gradle.kts found in {android_dir / 'app'}")
 
           is_kts = app_gradle.suffix == ".kts"
@@ -261,19 +253,9 @@ jobs:
 
           ns_expr = 'namespace = "ua.edu.kart.schedule"' if is_kts else 'namespace "ua.edu.kart.schedule"'
           if re.search(r'\bnamespace\s*[=\s]+["\'][^"\']+["\']', gradle):
-              gradle = re.sub(
-                  r'\bnamespace\s*[=\s]+["\'][^"\']+["\']',
-                  ns_expr,
-                  gradle,
-                  count=1,
-              )
+              gradle = re.sub(r'\bnamespace\s*[=\s]+["\'][^"\']+["\']', ns_expr, gradle, count=1)
           else:
-              gradle = re.sub(
-                  r"(android\s*\{)",
-                  r"\1\n    " + ns_expr,
-                  gradle,
-                  count=1,
-              )
+              gradle = re.sub(r"(android\s*\{)", r"\1\n    " + ns_expr, gradle, count=1)
 
           work_dep = (
               '    implementation("androidx.work:work-runtime-ktx:2.10.0")'
@@ -281,55 +263,7 @@ jobs:
               else "    implementation 'androidx.work:work-runtime-ktx:2.10.0'"
           )
           if "work-runtime-ktx" not in gradle:
-              if re.search(r"dependencies\s*\{", gradle):
-                  gradle = re.sub(
-                      r"(dependencies\s*\{)",
-                      r"\1\n" + work_dep,
-                      gradle,
-                      count=1,
-                  )
-              else:
-                  gradle += "\ndependencies {\n" + work_dep + "\n}\n"
-
-          if "coreLibraryDesugaringEnabled" not in gradle:
-              if is_kts:
-                  desugar_block = (
-                      "    compileOptions {\n"
-                      "        sourceCompatibility = JavaVersion.VERSION_17\n"
-                      "        targetCompatibility = JavaVersion.VERSION_17\n"
-                      "        isCoreLibraryDesugaringEnabled = true\n"
-                      "    }\n"
-                  )
-              else:
-                  desugar_block = (
-                      "    compileOptions {\n"
-                      "        sourceCompatibility JavaVersion.VERSION_17\n"
-                      "        targetCompatibility JavaVersion.VERSION_17\n"
-                      "        coreLibraryDesugaringEnabled true\n"
-                      "    }\n"
-                  )
-              if re.search(r"compileOptions\s*\{", gradle):
-                  if is_kts:
-                      gradle = re.sub(
-                          r"(compileOptions\s*\{)",
-                          r"\1\n        isCoreLibraryDesugaringEnabled = true",
-                          gradle,
-                          count=1,
-                      )
-                  else:
-                      gradle = re.sub(
-                          r"(compileOptions\s*\{)",
-                          r"\1\n        coreLibraryDesugaringEnabled true",
-                          gradle,
-                          count=1,
-                      )
-              else:
-                  gradle = re.sub(
-                      r"(android\s*\{)",
-                      r"\1\n" + desugar_block,
-                      gradle,
-                      count=1,
-                  )
+              gradle = re.sub(r"(dependencies\s*\{)", r"\1\n" + work_dep, gradle, count=1)
 
           desugar_dep = (
               '    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")'
@@ -337,93 +271,25 @@ jobs:
               else "    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'"
           )
           if "desugar_jdk_libs" not in gradle:
-              if re.search(r"dependencies\s*\{", gradle):
+              gradle = re.sub(r"(dependencies\s*\{)", r"\1\n" + desugar_dep, gradle, count=1)
+
+          if "coreLibraryDesugaringEnabled" not in gradle:
+              if is_kts:
                   gradle = re.sub(
-                      r"(dependencies\s*\{)",
-                      r"\1\n" + desugar_dep,
+                      r"(compileOptions\s*\{)",
+                      r"\1\n        isCoreLibraryDesugaringEnabled = true",
                       gradle,
                       count=1,
                   )
               else:
-                  gradle += "\ndependencies {\n" + desugar_dep + "\n}\n"
+                  gradle = re.sub(
+                      r"(compileOptions\s*\{)",
+                      r"\1\n        coreLibraryDesugaringEnabled true",
+                      gradle,
+                      count=1,
+                  )
 
           app_gradle.write_text(gradle, encoding="utf-8")
-
-          gradle_props = android_dir / "gradle.properties"
-          if gradle_props.exists():
-              gptxt = gradle_props.read_text(encoding="utf-8")
-              gptxt = re.sub(r"^(\s*android\.compileSdk\s*=\s*)\d+", rf"\g<1>{COMPILE_SDK}", gptxt, flags=re.M)
-              gptxt = re.sub(r"^(\s*android\.targetSdk\s*=\s*)\d+", rf"\g<1>{TARGET_SDK}", gptxt, flags=re.M)
-              gradle_props.write_text(gptxt, encoding="utf-8")
-
-          force_sdk_groovy = f"""
-          subprojects {{ sub ->
-              def forceCompileSdk = {{
-                  def androidExt = sub.extensions.findByName("android")
-                  if (androidExt != null) {{
-                      try {{ androidExt.compileSdkVersion = {COMPILE_SDK} }} catch (Throwable ignored) {{}}
-                      try {{ androidExt.compileSdk = {COMPILE_SDK} }} catch (Throwable ignored) {{}}
-                  }}
-              }}
-              sub.plugins.withId("com.android.library") {{ forceCompileSdk() }}
-              sub.plugins.withId("com.android.application") {{ forceCompileSdk() }}
-              if (sub.state.executed) {{
-                  forceCompileSdk()
-              }} else {{
-                  sub.afterEvaluate {{ forceCompileSdk() }}
-              }}
-          }}
-          """.strip()
-
-          force_sdk_kts = f"""
-          subprojects {{
-              fun forceCompileSdk() {{
-                  val androidExt = extensions.findByName("android")
-                  if (androidExt != null) {{
-                      try {{
-                          val m = androidExt.javaClass.methods.firstOrNull {{
-                              it.name == "setCompileSdkVersion" || it.name == "setCompileSdk"
-                          }}
-                          m?.invoke(androidExt, {COMPILE_SDK})
-                      }} catch (_: Throwable) {{}}
-                      try {{
-                          val field = androidExt.javaClass.methods.firstOrNull {{ it.name == "setCompileSdk" && it.parameterCount == 1 }}
-                          field?.invoke(androidExt, {COMPILE_SDK})
-                      }} catch (_: Throwable) {{}}
-                  }}
-              }}
-              plugins.withId("com.android.library") {{ forceCompileSdk() }}
-              plugins.withId("com.android.application") {{ forceCompileSdk() }}
-              if (state.executed) {{
-                  forceCompileSdk()
-              }} else {{
-                  afterEvaluate {{ forceCompileSdk() }}
-              }}
-          }}
-          """.strip()
-
-          root_gradle = android_dir / "build.gradle"
-          root_gradle_kts = android_dir / "build.gradle.kts"
-          if root_gradle.exists():
-              rtext = root_gradle.read_text(encoding="utf-8")
-              if "ukrduzt force compileSdk" in rtext:
-                  rtext = rtext.split("// ukrduzt force compileSdk")[0].rstrip() + "\n"
-              rtext += "\n// ukrduzt force compileSdk\n" + force_sdk_groovy + "\n"
-              root_gradle.write_text(rtext, encoding="utf-8")
-          if root_gradle_kts.exists():
-              ktext = root_gradle_kts.read_text(encoding="utf-8")
-              ktext = re.sub(
-                  r"\n// ukrduzt force compileSdk\n[\s\S]*$",
-                  "\n",
-                  ktext,
-              )
-              ktext = re.sub(
-                  r"\nsubprojects\s*\{\s*afterEvaluate\s*\{[\s\S]*?\}\s*\}\s*",
-                  "\n",
-                  ktext,
-              )
-              ktext = ktext.rstrip() + "\n\n// ukrduzt force compileSdk\n" + force_sdk_kts + "\n"
-              root_gradle_kts.write_text(ktext, encoding="utf-8")
 
           gradle_props = android_dir / "gradle.properties"
           gptxt = gradle_props.read_text(encoding="utf-8") if gradle_props.exists() else ""
@@ -438,9 +304,6 @@ jobs:
               else:
                   gptxt += f"\n{key}={val}\n"
           gradle_props.write_text(gptxt, encoding="utf-8")
-
-          print(f"=== VERIFIED {app_gradle.name} ===")
-          print(app_gradle.read_text(encoding="utf-8"))
           PY
 
       - name: Decode signing keystore and configure Gradle
@@ -478,7 +341,7 @@ jobs:
           gradle = Path("ukrduzt_app/android/app/build.gradle")
           gradle_kts = Path("ukrduzt_app/android/app/build.gradle.kts")
           if not gradle.exists() and gradle_kts.exists():
-              print("build.gradle.kts detected; skipping Groovy signing patch or using default release signing.")
+              print("build.gradle.kts detected; skipping Groovy signing patch.")
               raise SystemExit(0)
 
           if not gradle.exists():
@@ -568,27 +431,18 @@ jobs:
           set -e
           flutter pub get
 
-      - name: Upgrade Gradle to 9.5.0 (matches Flutter 3.50's AGP 9.3.1 requirement)
+      - name: Upgrade Gradle to 9.5.0
         working-directory: ukrduzt_app
         run: |
-          echo "Upgrading Gradle wrapper to 9.5.0..."
           sed -i 's|distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-9.5.0-bin.zip|' android/gradle/wrapper/gradle-wrapper.properties
-          echo "Updated gradle-wrapper.properties:"
-          cat android/gradle/wrapper/gradle-wrapper.properties
 
       - name: Force compileSdk 37 and fix flutter references in plugin Android Gradle files
         run: |
           set -e
-          python3 <<'PY'
+          python3 - <<'PY'
           import re
           from pathlib import Path
 
-          # Flutter 3.50 ships (FlutterExtension.kt) defaults of
-          # compileSdkVersion/targetSdkVersion = 36, minSdkVersion = 24,
-          # ndkVersion = "28.2.13676358". We force plugins' compileSdk up to 37
-          # (matching the app) so their own :library:checkReleaseAarMetadata
-          # tasks also pass against androidx.core:core-ktx:1.19.0; targetSdk and
-          # minSdk stay at Flutter's defaults.
           COMPILE_SDK = "37"
           TARGET_SDK = "36"
           MIN_SDK = "24"
@@ -599,7 +453,6 @@ jobs:
               Path("ukrduzt_app"),
           ]
           patterns = ("**/android/build.gradle", "**/android/build.gradle.kts")
-          changed = 0
           for root in roots:
               if not root.exists():
                   continue
@@ -608,7 +461,6 @@ jobs:
                       text = path.read_text(encoding="utf-8", errors="ignore")
                       orig = text
 
-                      # Fix "Could not get unknown property 'flutter'" in plugins
                       text = re.sub(r"flutter\.compileSdkVersion", COMPILE_SDK, text)
                       text = re.sub(r"flutter\.targetSdkVersion", TARGET_SDK, text)
                       text = re.sub(r"flutter\.ndkVersion", NDK_VERSION, text)
@@ -622,16 +474,13 @@ jobs:
 
                       if text != orig:
                           path.write_text(text, encoding="utf-8")
-                          changed += 1
-                          print(f"patched {path}")
-          print(f"patched {changed} gradle files")
           PY
 
       - name: Analyze and test
         working-directory: ukrduzt_app
         run: |
           set -e
-          flutter analyze --no-fatal-infos --no-fatal-warnings || true
+          flutter analyze --no-fatal-infos --no-fatal-warnings
           flutter test
 
       - name: Build release APK (split per ABI)
@@ -674,14 +523,12 @@ jobs:
           apks=("$out_dir"/app-*-release.apk)
           if [ "${#apks[@]}" -eq 0 ]; then
             echo "No release APK files found in $out_dir"
-            ls -la "$out_dir" || true
             exit 1
           fi
           for apk in "${apks[@]}"; do
             abi=$(basename "$apk" | sed -E 's/^app-(.+)-release\.apk$/\1/')
             mv "$apk" "$out_dir/ukrduzt-${short}-${abi}.apk"
           done
-          ls -la "$out_dir"/ukrduzt-*.apk
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v7
@@ -690,16 +537,6 @@ jobs:
           path: ukrduzt_app/build/app/outputs/flutter-apk/ukrduzt-*.apk
           if-no-files-found: error
 
-      # ---------------------------------------------------------------------------
-      # Debug APK — for crash bisection only.
-      # `flutter build apk --debug` does NOT run R8/ProGuard and uses Flutter's
-      # debug runtime (assertions on, JIT). If the release APK crashes on
-      # launch but this debug APK works on the SAME phone, the crash is
-      # release-only → R8/ProGuard stripping or a release-runtime issue, and
-      # we need ProGuard keep rules, not a code change. If the debug APK ALSO
-      # crashes, it's a Dart/logic/manifest issue and we need `adb logcat`.
-      # Install it like the release one (Settings → install unknown apps).
-      # ---------------------------------------------------------------------------
       - name: Build debug APK (no R8 — crash bisection)
         working-directory: ukrduzt_app
         env:
@@ -716,11 +553,9 @@ jobs:
           out_dir="build/app/outputs/flutter-apk"
           if [ ! -f "$out_dir/app-debug.apk" ]; then
             echo "Debug APK not found in $out_dir"
-            ls -la "$out_dir" || true
             exit 1
           fi
           mv "$out_dir/app-debug.apk" "$out_dir/ukrduzt-${short}-debug.apk"
-          ls -la "$out_dir"/ukrduzt-*-debug*.apk
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v7
