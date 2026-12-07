@@ -15,7 +15,7 @@ void main() async {
 
   // Catch UNCAUGHT async errors that escape `FlutterError.onError` (which only
   // sees framework build/layout errors). In a release build these otherwise
-  // kill the process instantly — the "ukrduzt_schedule keeps stopping" dialog —
+  // kill the process instantly — the "ukrduzt_app keeps stopping" dialog —
   // with no red screen and no trace, because there is no ErrorWidget for them.
   // Returning true keeps the app alive; the error + stack are printed so they
   // show up in `adb logcat -s flutter` (and in CI's debug build) for diagnosis.
@@ -26,9 +26,24 @@ void main() async {
     return true;
   };
 
-  await initErrorReporting();
-  bindFlutterErrorSink();
-  await DeepLinkService.instance.init();
+  try {
+    await initErrorReporting();
+  } catch (e, st) {
+    debugPrint('Error reporting init failed: $e\n$st');
+  }
+
+  try {
+    bindFlutterErrorSink();
+  } catch (e, st) {
+    debugPrint('Flutter error sink bind failed: $e\n$st');
+  }
+
+  try {
+    await DeepLinkService.instance.init();
+  } catch (e, st) {
+    debugPrint('DeepLinkService init failed: $e\n$st');
+  }
+
   runApp(const UkrduztCorrespondenceApp());
 }
 
