@@ -41,9 +41,9 @@ jobs:
             ~/.gradle/wrapper
             ukrduzt_app/.dart_tool
             ukrduzt_app/build
-          key: ${{ runner.os }}-gradle-pub-v21-${{ hashFiles('.github/workflows/build-apk.yml', 'flutter/**', '**/pubspec.yaml') }}
+          key: ${{ runner.os }}-gradle-pub-v22-${{ hashFiles('.github/workflows/build-apk.yml', '.github/workflows/build-apk_3.yml', 'flutter/**', '**/pubspec.yaml') }}
           restore-keys: |
-            ${{ runner.os }}-gradle-pub-v21-
+            ${{ runner.os }}-gradle-pub-v22-
 
       - name: Create Flutter project and copy app files
         run: |
@@ -702,23 +702,29 @@ jobs:
       # ---------------------------------------------------------------------------
       - name: Build debug APK (no R8 — crash bisection)
         working-directory: ukrduzt_app
+        env:
+          API_BASE_URL: ${{ secrets.API_BASE_URL }}
         run: |
           set -e
-          flutter build apk --debug 2>&1 | tee debug_build.log
+          dart_define=""
+          if [ -n "$API_BASE_URL" ]; then
+            dart_define="--dart-define=API_BASE_URL=$API_BASE_URL"
+          fi
+          flutter build apk --debug $dart_define 2>&1 | tee debug_build.log
           short="${{ github.sha }}"
           short="${short:0:7}"
           out_dir="build/app/outputs/flutter-apk"
-          ls -la "$out_dir"/app-*-debug.apk || true
-          for apk in "$out_dir"/app-*-debug.apk; do
-            [ -e "$apk" ] || continue
-            abi=$(basename "$apk" | sed -E 's/^app-(.+)-debug\.apk$/\1/')
-            mv "$apk" "$out_dir/ukrduzt-${short}-debug-${abi}.apk"
-          done
-          ls -la "$out_dir"/ukrduzt-*-debug-*.apk
+          if [ ! -f "$out_dir/app-debug.apk" ]; then
+            echo "Debug APK not found in $out_dir"
+            ls -la "$out_dir" || true
+            exit 1
+          fi
+          mv "$out_dir/app-debug.apk" "$out_dir/ukrduzt-${short}-debug.apk"
+          ls -la "$out_dir"/ukrduzt-*-debug*.apk
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v7
         with:
           name: ukrduzt-schedule-debug-apk-${{ github.sha }}
-          path: ukrduzt_app/build/app/outputs/flutter-apk/ukrduzt-*-debug-*.apk
-          if-no-files-found: warn
+          path: ukrduzt_app/build/app/outputs/flutter-apk/ukrduzt-*-debug*.apk
+          if-no-files-found: error
