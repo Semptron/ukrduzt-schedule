@@ -4,7 +4,14 @@ import 'package:file_picker/file_picker.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'api_config.dart' show kApiBaseUrl, kHttpHeaders, kMetadataTimeout, kScheduleTimeout;
+import 'api_config.dart'
+    show
+        kApiBaseUrl,
+        kHttpHeaders,
+        kLocalImportedGroupsPrefsKey,
+        kLocalPdfScheduleCachePrefix,
+        kMetadataTimeout,
+        kScheduleTimeout;
 import 'error_reporter.dart';
 
 /// SharedPreferences key for the optional X-Sync-Token the user enters to
@@ -12,18 +19,9 @@ import 'error_reporter.dart';
 /// SYNC_TOKEN set. Stored locally so the user doesn't retype it each time.
 const String kSyncTokenPrefsKey = 'ukrduzt_sync_token_v1';
 
-/// SharedPreferences key for the currently selected group. Mirrors
-/// `kSelectedGroupPrefsKey` in schedule_screen.dart — duplicated here so this
-/// screen can read the student's group without importing the (large) schedule
-/// screen file. **If you change one, change the other.**
-const String kSelectedGroupPrefsKey = 'ukrduzt_selected_group_v1';
-
-/// Prefix of the per-group schedule cache key that schedule_screen reads on
-/// startup and on fetch-failure: `_scheduleCacheKey(group)` returns
-/// `'ukrduzt_schedule_cache_$group'`. Mirrors schedule_screen.dart. Writing
-/// into `'$kScheduleCacheKeyPrefix$group'` is how "load PDF for myself" feeds
-/// the schedule screen with the student's own copy. **Keep in sync.**
-const String kScheduleCacheKeyPrefix = 'ukrduzt_schedule_cache_';
+String _lessonCacheIdentity(Map<String, dynamic> lesson) {
+  return '${lesson['date']}|${lesson['lesson_number']}';
+}
 
 /// One entry in the list of manually-uploaded schedule files.
 class ManualUploadEntry {
@@ -112,7 +110,6 @@ class _ManualUploadScreenState extends State<ManualUploadScreen> {
   // write, each student loads their own copy. "Для всіх" = the original
   // curator flow that persists to the server via /admin/upload (token-gated).
   bool _loadForSelf = true;
-  String? _selectedGroup;
 
   @override
   void initState() {
@@ -134,8 +131,6 @@ class _ManualUploadScreenState extends State<ManualUploadScreen> {
       if (saved != null && saved.isNotEmpty && mounted) {
         _tokenController.text = saved;
       }
-      final group = prefs.getString(kSelectedGroupPrefsKey);
-      _selectedGroup = (group != null && group.isNotEmpty) ? group : null;
       await _refreshList();
     } catch (e, st) {
       debugPrint('_loadTokenAndRefresh failed: $e');
@@ -187,23 +182,12 @@ class _ManualUploadScreenState extends State<ManualUploadScreen> {
   }
 
   /// "Для себе" path: parse the PDF through the public /api/v1/parse-pdf
-  /// endpoint (no token, no server-side persistence) and write the resulting
-  /// lessons into the per-group schedule cache that schedule_screen already
-  /// reads on startup and on fetch-failure. Each student thus loads the
-  /// curator's Telegram PDF onto their own phone only.
+  /// endpoint (no token, no server-side persistence) and cache each group's
+  /// lessons separately on this phone.
   Future<void> _uploadForSelf() async {
     if (_selectedFilePath == null || _selectedFileName == null) {
       setState(() {
         _statusMessage = 'Спочатку виберіть PDF-файл';
-        _statusOk = false;
-      });
-      return;
-    }
-    final group = _selectedGroup;
-    if (group == null || group.isEmpty) {
-      setState(() {
-        _statusMessage = 'Спершу оберіть свою групу на екрані «Розклад» — '
-            'щоб знати, під якою групою зберегти пари з файлу.';
         _statusOk = false;
       });
       return;
@@ -213,8 +197,7 @@ class _ManualUploadScreenState extends State<ManualUploadScreen> {
       _statusMessage = null;
     });
     try {
-      final uri = Uri.parse('${widget.apiBaseUrl}/api/v1/parse-pdf')
-          .replace(queryParameters: {'group': group});
+      final uri = Uri.parse('${widget.apiBaseUrl}/api/v1/parse-pdf');
       final request = http.MultipartRequest('POST', uri)
         ..headers.addAll(kHttpHeaders)
         ..files.add(
@@ -231,35 +214,85 @@ class _ManualUploadScreenState extends State<ManualUploadScreen> {
       final body = jsonDecode(resp.body) as Map<String, dynamic>;
 
       if (resp.statusCode == 200) {
-        final items = body['items'] as List<dynamic>? ?? [];
-        if (items.isEmpty) {
-          final groups =
-              (body['groups'] as List<dynamic>? ?? []).join(', ');
+        final rawItems = body['items'] as List<dynamic>? ?? [];
+        final itemsByGroup = <String, List<Map<String, dynamic>>>{};
+        for (final rawItem in rawItems) {
+          if (rawItem is! Map<String, dynamic>) continue;
+          final group = (rawItem['group'] ?? '').toString().trim();
+          if (group.isEmpty) continue;
+          final item = Map<String, dynamic>.from(rawItem)
+            ..['group'] = group
+            ..['source_type'] = 'manual';
+          (itemsByGroup[group] ??= []).add(item);
+        }
+        if (itemsByGroup.isEmpty) {
+          final groups = (body['groups'] as List<dynamic>? ?? [])
+              .map((group) => group.toString())
+              .join(', ');
           if (!mounted) return;
           setState(() {
             _statusOk = false;
             _statusMessage = groups.isEmpty
-                ? 'У файлі не знайдено пар для групи «$group». '
-                    'Перевірте, що це ваш розклад.'
-                : 'Групу «$group» не знайдено у файлі. '
-                    'У файлі групи: $groups';
+                ? 'У файлі не знайдено пар із розпізнаними групами.'
+                : 'У файлі не знайдено пар із розпізнаними групами. '
+                    'Групи у файлі: $groups';
             _uploading = false;
           });
           return;
         }
-        // Cache locally under the exact key schedule_screen reads.
+
         final prefs = await SharedPreferences.getInstance();
+        for (final entry in itemsByGroup.entries) {
+          final cacheKey = '$kLocalPdfScheduleCachePrefix${entry.key}';
+          final previousItems = <String, Map<String, dynamic>>{};
+          final cached = prefs.getString(cacheKey);
+          if (cached != null && cached.isNotEmpty) {
+            final decoded = jsonDecode(cached);
+            if (decoded is List) {
+              for (final previous in decoded) {
+                if (previous is Map<String, dynamic>) {
+                  final item = Map<String, dynamic>.from(previous);
+                  previousItems[_lessonCacheIdentity(item)] = item;
+                }
+              }
+            }
+          }
+          for (final item in entry.value) {
+            previousItems[_lessonCacheIdentity(item)] = item;
+          }
+          await prefs.setString(
+            cacheKey,
+            jsonEncode(previousItems.values.toList()),
+          );
+        }
+
+        final localGroupsRaw = prefs.getString(kLocalImportedGroupsPrefsKey);
+        final localGroups = localGroupsRaw == null || localGroupsRaw.isEmpty
+            ? <String>{}
+            : (jsonDecode(localGroupsRaw) as List<dynamic>)
+                .map((group) => group.toString().trim())
+                .where((group) => group.isNotEmpty)
+                .toSet();
+        localGroups.addAll(itemsByGroup.keys);
+        final sortedGroups = localGroups.toList()..sort();
         await prefs.setString(
-          '$kScheduleCacheKeyPrefix$group',
-          jsonEncode(items),
+          kLocalImportedGroupsPrefsKey,
+          jsonEncode(sortedGroups),
         );
+
+        final lessonsCount = itemsByGroup.values.fold<int>(
+          0,
+          (total, items) => total + items.length,
+        );
+        final warningCount = body['warnings_count'] as int? ?? 0;
         final staleness = body['staleness_warning'] as String?;
         if (!mounted) return;
         setState(() {
           _statusOk = true;
-          _statusMessage = 'Завантажено ${items.length} пар для групи '
-              '«$group» на цей телефон. Відкрийте «Розклад» — пари вже там '
-              'й доступні офлайн.'
+          _statusMessage = 'Завантажено $lessonsCount пар для '
+              '${itemsByGroup.length} груп на цей телефон: '
+              '${itemsByGroup.keys.join(', ')}.'
+              '${warningCount > 0 ? '\nПопереджень: $warningCount.' : ''}'
               '${staleness != null ? '\n\n⚠ $staleness' : ''}';
           _selectedFileName = null;
           _selectedFileSize = null;
@@ -523,8 +556,9 @@ class _ManualUploadScreenState extends State<ManualUploadScreen> {
             Expanded(
               child: Text(
                 'Куратор скинув PDF-розклад у чат Telegram? Завантажте його тут. '
-                '«Для себе» — пари збережуться лише на вашому телефоні (офлайн, '
-                'токен не потрібен), кожен студент завантажує собі сам. '
+                '«Для себе» — пари всіх груп із PDF збережуться лише на '
+                'вашому телефоні (офлайн, токен не потрібен), кожен студент '
+                'завантажує собі сам. '
                 '«Для всіх» — пари публікуються на сервер і заміняють сайтні '
                 'для всіх одногрупників (потрібен X-Sync-Token, якщо сервер '
                 'його налаштував).',
@@ -576,14 +610,10 @@ class _ManualUploadScreenState extends State<ManualUploadScreen> {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                _selectedGroup == null
-                    ? 'Пари збережуться лише на цьому телефоні. Спершу '
-                        'оберіть свою групу на екрані «Розклад» — тут я '
-                        'відфільтрую її з PDF і покладу в кеш розкладу.'
-                    : 'Пари для групи «$_selectedGroup» збережуться лише на '
-                        'цьому телефоні (офлайн). Інші студенти їх не '
-                        'побачать — кожен завантажує PDF собі сам. Токен '
-                        'не потрібен.',
+                'Пари для всіх груп із PDF збережуться лише на цьому '
+                'телефоні (офлайн) і з’являться у списку груп. Інші студенти '
+                'їх не побачать — кожен завантажує PDF собі сам. Токен не '
+                'потрібен.',
                 style: TextStyle(
                   color: Theme.of(context).colorScheme.onSecondaryContainer,
                 ),
