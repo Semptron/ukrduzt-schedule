@@ -17,6 +17,8 @@ import 'api_config.dart'
         kHttpHeaders,
         kMetadataTimeout,
         kScheduleTimeout,
+        kLocalImportedGroupsPrefsKey,
+        kLocalPdfScheduleCachePrefix,
         ScheduleSource,
         sourceQueryValue;
 
@@ -170,6 +172,16 @@ List<String> _sanitizeGroups(Iterable<dynamic> rawList) {
     }
   }
   return cleaned;
+}
+
+List<String> _readLocalImportedGroups(SharedPreferences prefs) {
+  final raw = prefs.getString(kLocalImportedGroupsPrefsKey);
+  if (raw == null || raw.isEmpty) return const [];
+  final decoded = jsonDecode(raw);
+  if (decoded is! List) {
+    throw const FormatException('Local imported groups cache is not a list');
+  }
+  return _sanitizeGroups(decoded);
 }
 
 class BellSlot {
@@ -668,6 +680,19 @@ class _ScheduleScreenState extends State<ScheduleScreen>
         );
       }
     }
+    try {
+      _groups = _sanitizeGroups([
+        ..._groups,
+        ..._readLocalImportedGroups(prefs),
+      ]);
+    } catch (e, st) {
+      debugPrint('Ignoring invalid local groups cache: $e');
+      await reportException(
+        e,
+        stackTrace: st,
+        hints: {'where': 'readLocalImportedGroups'},
+      );
+    }
     if (_groupChosen &&
         _selectedGroup.isNotEmpty &&
         !_groups.contains(_selectedGroup)) {
@@ -754,24 +779,46 @@ class _ScheduleScreenState extends State<ScheduleScreen>
   }
 
   List<LessonModel> _readCachedLessons(SharedPreferences prefs, String group) {
-    final raw = prefs.getString(_scheduleCacheKey(group));
-    if (raw == null || raw.isEmpty) return [];
-    try {
-      final list = jsonDecode(raw) as List<dynamic>;
-      return list
-          .map((e) => LessonModel.fromJson(e as Map<String, dynamic>))
-          .toList();
-    } catch (e, st) {
-      debugPrint('Ignoring invalid cached schedule for "$group": $e');
-      unawaited(
-        reportException(
-          e,
-          stackTrace: st,
-          hints: {'where': 'readScheduleCache', 'group': group},
-        ),
-      );
-      return [];
+    List<LessonModel> decode(String? raw, String cacheName) {
+      if (raw == null || raw.isEmpty) return [];
+      try {
+        final list = jsonDecode(raw) as List<dynamic>;
+        return list
+            .map((e) => LessonModel.fromJson(e as Map<String, dynamic>))
+            .toList();
+      } catch (e, st) {
+        debugPrint('Ignoring invalid $cacheName schedule for "$group": $e');
+        unawaited(
+          reportException(
+            e,
+            stackTrace: st,
+            hints: {'where': cacheName, 'group': group},
+          ),
+        );
+        return [];
+      }
     }
+
+    final itemsByIdentity = <String, LessonModel>{};
+    for (final item in decode(
+      prefs.getString(_scheduleCacheKey(group)),
+      'readScheduleCache',
+    )) {
+      itemsByIdentity['${item.date}|${item.lessonNumber}'] = item;
+    }
+    for (final item in decode(
+      prefs.getString('$kLocalPdfScheduleCachePrefix$group'),
+      'readLocalPdfScheduleCache',
+    )) {
+      itemsByIdentity['${item.date}|${item.lessonNumber}'] = item;
+    }
+    return itemsByIdentity.values.where((item) {
+      if (_source == ScheduleSource.all) return true;
+      if (_source == ScheduleSource.manual) {
+        return item.source == ScheduleSource.manual;
+      }
+      return item.source != ScheduleSource.manual;
+    }).toList();
   }
 
   ZoomAccessConfig? _getZoomConfig(LessonModel lesson) =>
@@ -996,8 +1043,9 @@ class _ScheduleScreenState extends State<ScheduleScreen>
 
   Future<List<String>> _fetchGroups(SharedPreferences prefs) async {
     try {
+      // Keep the group picker independent of the source filter for lessons.
       final uri = Uri.parse(
-        '${widget.apiBaseUrl}/api/v1/groups?source=${sourceQueryValue(_source)}',
+        '${widget.apiBaseUrl}/api/v1/groups?source=all',
       );
       final resp =
           await http.get(uri, headers: kHttpHeaders).timeout(kMetadataTimeout);
@@ -1005,7 +1053,10 @@ class _ScheduleScreenState extends State<ScheduleScreen>
 
       final data = jsonDecode(resp.body) as Map<String, dynamic>;
       final rawList = (data['groups'] as List<dynamic>? ?? []);
-      final list = _sanitizeGroups(rawList);
+      final list = _sanitizeGroups([
+        ...rawList,
+        ..._readLocalImportedGroups(prefs),
+      ]);
 
       if (list.isNotEmpty) {
         final nextGroup = !_groupChosen
@@ -1035,27 +1086,26 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     return _groups;
   }
 
-  /// Refresh [_hasManualData] by asking the API which groups have at least
-  /// one curator-uploaded lesson. Drives the dynamic "Куратор" chip: it is
-  /// shown only when the current group is in that list, so a group with no
-  /// uploads is never offered an empty filter. Falls back silently (leaving
-  /// the previous value) on network errors — the schedule fetch still runs.
+  /// Refresh [_hasManualData] from shared uploads and this phone's local
+  /// imports. Drives the dynamic "Куратор" chip for the current group.
   Future<void> _refreshHasManual() async {
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final currentGroup = _selectedGroup.trim();
+      var next = currentGroup.isNotEmpty &&
+          _readLocalImportedGroups(prefs).contains(currentGroup);
       final uri = Uri.parse(
         '${widget.apiBaseUrl}/api/v1/groups?source=manual',
       );
       final resp = await http
           .get(uri, headers: kHttpHeaders)
           .timeout(kScheduleTimeout);
-      bool next = false;
       if (resp.statusCode == 200) {
         final data = jsonDecode(resp.body) as Map<String, dynamic>;
         final groups = (data['groups'] as List<dynamic>? ?? [])
             .map((e) => e.toString().trim())
             .toList();
-        final cur = _selectedGroup.trim();
-        next = cur.isNotEmpty && groups.any((g) => g == cur);
+        next = next || groups.any((g) => g == currentGroup);
       }
       if (!mounted) return;
       setState(() => _hasManualData = next);
@@ -1238,6 +1288,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     });
     await _persistSelectedDate();
 
+    unawaited(_refreshHasManual());
     await _fetchSchedule(prefs, showSpinnerIfEmpty: cached.isEmpty);
   }
 
@@ -1258,6 +1309,23 @@ class _ScheduleScreenState extends State<ScheduleScreen>
   }
 
   Future<void> _showGroupPickerSheet({bool mandatory = false}) async {
+    final prefs = await SharedPreferences.getInstance();
+    try {
+      final localGroups = _readLocalImportedGroups(prefs);
+      if (localGroups.isNotEmpty && mounted) {
+        setState(() {
+          _groups = _sanitizeGroups([..._groups, ...localGroups]);
+        });
+      }
+    } catch (e, st) {
+      debugPrint('Ignoring invalid local groups cache: $e');
+      await reportException(
+        e,
+        stackTrace: st,
+        hints: {'where': 'readLocalImportedGroups'},
+      );
+    }
+    if (!mounted) return;
     final picked = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
@@ -1267,8 +1335,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
         groups: _groups,
         currentGroup: _groupChosen ? _selectedGroup : null,
         mandatory: mandatory,
-        onRefresh: () async =>
-            _fetchGroups(await SharedPreferences.getInstance()),
+        onRefresh: () => _fetchGroups(prefs),
       ),
     );
     if (picked == null || picked == _selectedGroup) return;

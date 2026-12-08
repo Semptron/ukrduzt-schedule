@@ -19,6 +19,12 @@ const Map<String, String> kHttpHeaders = {
   'User-Agent': 'UkrDUZT-Schedule-App/1.0 (Flutter)',
 };
 
+/// Groups added from a personal PDF import, stored only on this device.
+const String kLocalImportedGroupsPrefsKey = 'ukrduzt_local_imported_groups_v1';
+
+/// Per-group lesson cache for personal PDF imports, separate from API caches.
+const String kLocalPdfScheduleCachePrefix = 'ukrduzt_personal_schedule_cache_';
+
 /// Optional initial group to open the schedule on, overridable at build time
 /// via
 ///   flutter run --dart-define=INITIAL_GROUP=101-ЛЛГ-з26
