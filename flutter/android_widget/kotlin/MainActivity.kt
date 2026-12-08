@@ -2,10 +2,10 @@ package ua.edu.kart.schedule
 
 import android.content.Context
 import android.util.Log
+import androidx.work.WorkManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
-import androidx.work.WorkManager
 
 /**
  * MainActivity wires the `ua.edu.kart.schedule/widget` MethodChannel to the

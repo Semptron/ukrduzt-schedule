@@ -220,6 +220,50 @@ jobs:
               manifest.write_text(text, encoding="utf-8")
           PY
 
+      - name: Defer WorkManager initialization to application startup
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          manifest = Path("ukrduzt_app/android/app/src/main/AndroidManifest.xml")
+          text = manifest.read_text(encoding="utf-8")
+
+          if "xmlns:tools=" not in text:
+              text, replacements = re.subn(
+                  r"(<manifest\b[^>]*)(>)",
+                  r'\1 xmlns:tools="http://schemas.android.com/tools"\2',
+                  text,
+                  count=1,
+              )
+              if replacements != 1:
+                  raise RuntimeError("AndroidManifest.xml has no manifest root element")
+
+          initializer_pattern = (
+              r'<meta-data\b(?=[^>]*\bandroid:name=["\']androidx\.work\.WorkManagerInitializer["\'])'
+              r'(?=[^>]*\btools:node=["\']remove["\'])[^>]*/?>'
+          )
+          if not re.search(initializer_pattern, text):
+              if "androidx.work.WorkManagerInitializer" in text:
+                  raise RuntimeError("WorkManager initializer metadata is not marked for removal")
+              initializer = (
+                  '        <provider\n'
+                  '            android:name="androidx.startup.InitializationProvider"\n'
+                  '            android:authorities="${applicationId}.androidx-startup"\n'
+                  '            android:exported="false"\n'
+                  '            tools:node="merge">\n'
+                  '            <meta-data\n'
+                  '                android:name="androidx.work.WorkManagerInitializer"\n'
+                  '                tools:node="remove" />\n'
+                  '        </provider>\n'
+              )
+              if "</application>" not in text:
+                  raise RuntimeError("</application> tag not found")
+              text = text.replace("</application>", initializer + "</application>", 1)
+
+          manifest.write_text(text, encoding="utf-8")
+          PY
+
       - name: Wire up the home-screen widget (Kotlin provider + resources)
         run: |
           set -e
@@ -227,6 +271,8 @@ jobs:
           cp flutter/android_widget/kotlin/NextLessonWidgetProvider.kt \
              ukrduzt_app/android/app/src/main/kotlin/ua/edu/kart/schedule/
           cp flutter/android_widget/kotlin/MainActivity.kt \
+             ukrduzt_app/android/app/src/main/kotlin/ua/edu/kart/schedule/
+          cp flutter/android_widget/kotlin/UkrduztApplication.kt \
              ukrduzt_app/android/app/src/main/kotlin/ua/edu/kart/schedule/
           cp -r flutter/android_widget/res/. ukrduzt_app/android/app/src/main/res/
 
@@ -249,6 +295,23 @@ jobs:
           manifest = Path("ukrduzt_app/android/app/src/main/AndroidManifest.xml")
           text = manifest.read_text(encoding="utf-8")
 
+          application = re.search(r"<application\b[^>]*>", text)
+          if application is None:
+              raise RuntimeError("<application> tag not found")
+          application_tag = application.group(0)
+          if re.search(r'\bandroid:name=["\'][^"\']*["\']', application_tag):
+              application_tag = re.sub(
+                  r'\bandroid:name=["\'][^"\']*["\']',
+                  'android:name="ua.edu.kart.schedule.UkrduztApplication"',
+                  application_tag,
+                  count=1,
+              )
+          else:
+              application_tag = application_tag[:-1] + (
+                  ' android:name="ua.edu.kart.schedule.UkrduztApplication">'
+              )
+          text = text[:application.start()] + application_tag + text[application.end():]
+
           if "NextLessonWidgetProvider" in text:
               print("Widget provider already registered; skipping manifest patch.")
           else:
@@ -267,7 +330,7 @@ jobs:
               if "</application>" not in text:
                   raise RuntimeError("</application> tag not found")
               text = text.replace("</application>", receiver + "</application>", 1)
-              manifest.write_text(text, encoding="utf-8")
+          manifest.write_text(text, encoding="utf-8")
           PY
 
       - name: Validate generated Android manifest and widget resources
@@ -280,11 +343,14 @@ jobs:
           manifest_path = android_dir / "AndroidManifest.xml"
           root = ET.parse(manifest_path).getroot()
           android_ns = "{http://schemas.android.com/apk/res/android}"
+          tools_ns = "{http://schemas.android.com/tools}"
           application = root.find("application")
           if application is None:
               raise RuntimeError("AndroidManifest.xml has no application element")
           if application.get(android_ns + "label") != "@string/app_name":
               raise RuntimeError("Application label is not connected to @string/app_name")
+          if application.get(android_ns + "name") != "ua.edu.kart.schedule.UkrduztApplication":
+              raise RuntimeError("Custom Application class is not registered")
 
           strings_path = android_dir / "res/values/strings.xml"
           strings_root = ET.parse(strings_path).getroot()
@@ -305,6 +371,23 @@ jobs:
           }
           if "android.permission.INTERNET" not in permissions:
               raise RuntimeError("INTERNET permission is missing from AndroidManifest.xml")
+
+          startup_provider = next(
+              (
+                  element
+                  for element in application.findall("provider")
+                  if element.get(android_ns + "name")
+                  == "androidx.startup.InitializationProvider"
+              ),
+              None,
+          )
+          work_initializer_removed = startup_provider is not None and any(
+              metadata.get(android_ns + "name") == "androidx.work.WorkManagerInitializer"
+              and metadata.get(tools_ns + "node") == "remove"
+              for metadata in startup_provider.findall("meta-data")
+          )
+          if not work_initializer_removed:
+              raise RuntimeError("WorkManager startup initializer must be deferred")
 
           main_activity = next(
               (
@@ -365,6 +448,7 @@ jobs:
               android_dir / "res/drawable/widget_background.xml",
               android_dir / "res/values/widget_strings.xml",
               android_dir / "kotlin/ua/edu/kart/schedule/MainActivity.kt",
+              android_dir / "kotlin/ua/edu/kart/schedule/UkrduztApplication.kt",
               android_dir / "kotlin/ua/edu/kart/schedule/NextLessonWidgetProvider.kt",
           ]
           missing = [str(path) for path in required_resources if not path.is_file()]
