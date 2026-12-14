@@ -39,7 +39,7 @@ dependencies:
   # SENTRY_DSN dart-define is absent (dev, tests), so the SDK initialises in
   # a no-op state and never touches the network. Enable in a release build:
   #   flutter build apk --release --dart-define=SENTRY_DSN=https://...@sentry.io/123
-  sentry_flutter: ^9.0.0
+  sentry_flutter: ^10.8.0
   package_info_plus: ^9.0.0
 
   # Deep-link support: ukrduzt://group/<id> opens the app on that group's
