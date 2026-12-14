@@ -32,7 +32,7 @@ dependencies:
   # schedules exact-time notifications via AlarmManager (Android) /
   # UserNotifications (iOS); timezone is needed to schedule in Europe/Kyiv so
   # a student abroad still gets the reminder at the right Kyiv moment.
-  flutter_local_notifications: ^19.0.0
+  flutter_local_notifications: ^20.1.0
   timezone: ^0.10.0
 
   # Crash/exception reporting via Sentry. Disabled at runtime when the
