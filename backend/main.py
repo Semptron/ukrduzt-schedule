@@ -237,8 +237,12 @@ def _execute_sync_safe(force: bool = False) -> dict[str, Any] | None:
         )
         return None
     finally:
-        _sync_running.clear()
+        # Release the mutex before clearing the visible running flag.  If the
+        # flag were cleared first, a new request could start a worker in the
+        # tiny gap before release; that worker would fail acquire() and leave
+        # the Event stuck in the "running" state forever.
         _sync_lock.release()
+        _sync_running.clear()
 
 
 def _start_sync(force: bool) -> bool:

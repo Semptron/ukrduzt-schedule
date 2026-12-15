@@ -162,7 +162,7 @@ def _process_one_file(
             logger.info("Skipping unsupported file format %s", raw_name)
             return _ParseResult(url=url, file_hash=file_hash, skipped=True)
 
-        bundle = parse_schedule_pdf_detailed(io.BytesIO(content))
+        bundle = parse_schedule_pdf_detailed(io.BytesIO(content), filename=raw_name)
         lessons = sanitize_lessons(bundle.get("lessons") or [])
         warnings = bundle.get("warnings") or []
         if not lessons:
