@@ -16,6 +16,14 @@ services:
         value: "3600"
       - key: SYNC_TOKEN
         generateValue: true
+      - key: ADMIN_USERNAME
+        value: admin
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: ADMIN_SESSION_SECRET
+        generateValue: true
+      - key: CRON_PING_TOKEN
+        generateValue: true
     # A persistent disk keeps data/schedule.db between deploys, but Render only
     # allows disks on paid plans. On "free" the DB is rebuilt from the portal on
     # every start. To enable it, switch plan to "starter" and uncomment:
