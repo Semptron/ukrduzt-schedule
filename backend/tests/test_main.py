@@ -774,6 +774,10 @@ def test_schedule_ics_returns_valid_icalendar(monkeypatch, _isolated_db):
         # shows the converted hour.
         assert "DTSTART:20261124T070000Z" in body
         assert "DTEND:20261124T082000Z" in body
+        # Calendar clients receive a local 15-minute display reminder.
+        assert "BEGIN:VALARM" in body
+        assert "TRIGGER:-PT15M" in body
+        assert "ACTION:DISPLAY" in body
         # Teacher ends up in DESCRIPTION, not SUMMARY.
         assert "Викладач: Бабенко А. О." in body
 
