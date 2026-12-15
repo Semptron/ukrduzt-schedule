@@ -1366,6 +1366,64 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     await _persistSelectedDate();
   }
 
+  Future<void> _showZoomProposalDialog() async {
+    final dateController = TextEditingController(text: _selectedDate ?? _formatDateDdMmYyyy(kyivToday()));
+    final lessonController = TextEditingController();
+    final urlController = TextEditingController();
+    final codeController = TextEditingController();
+    final passwordController = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+    bool sending = false;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Запропонувати Zoom'),
+          content: SingleChildScrollView(
+            child: Form(
+              key: formKey,
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Text('Група: $_selectedGroup'),
+                TextFormField(controller: dateController, decoration: const InputDecoration(labelText: 'Дата (ДД.ММ.РРРР)'), validator: (v) => (v ?? '').trim().isEmpty ? 'Вкажи дату' : null),
+                TextFormField(controller: lessonController, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Номер пари'), validator: (v) => (int.tryParse(v ?? '') ?? 0) < 1 ? 'Вкажи номер пари' : null),
+                TextFormField(controller: urlController, decoration: const InputDecoration(labelText: 'Посилання Zoom'), validator: (v) => (Uri.tryParse(v ?? '')?.host == 'zoom.us' || (Uri.tryParse(v ?? '')?.host.endsWith('.zoom.us') == true)) ? null : 'Потрібне офіційне посилання Zoom'),
+                TextFormField(controller: codeController, decoration: const InputDecoration(labelText: 'ID конференції (необов’язково)')),
+                TextFormField(controller: passwordController, decoration: const InputDecoration(labelText: 'Код доступу (необов’язково)')),
+                const SizedBox(height: 8),
+                const Text('Посилання стане доступним групі після перевірки адміністратором.', style: TextStyle(fontSize: 12)),
+              ]),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: sending ? null : () => Navigator.pop(dialogContext), child: const Text('Скасувати')),
+            FilledButton(onPressed: sending ? null : () async {
+              if (!formKey.currentState!.validate()) return;
+              setDialogState(() => sending = true);
+              try {
+                final uri = Uri.parse('${widget.apiBaseUrl.replaceAll(RegExp(r'/+$'), '')}/api/v1/zoom/proposals');
+                final response = await http.post(uri, headers: {...kHttpHeaders, 'Content-Type': 'application/json'}, body: jsonEncode({
+                  'group': _selectedGroup, 'date': dateController.text.trim(),
+                  'lesson_number': int.parse(lessonController.text.trim()),
+                  'meeting_url': urlController.text.trim(), 'meeting_code': codeController.text.trim(),
+                  'meeting_password': passwordController.text.trim(),
+                })).timeout(kMetadataTimeout);
+                final data = jsonDecode(response.body) as Map<String, dynamic>;
+                if (response.statusCode < 200 || response.statusCode >= 300) throw Exception(data['detail'] ?? 'Не вдалося надіслати пропозицію');
+                if (!mounted) return;
+                Navigator.pop(dialogContext);
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Zoom надіслано адміністратору на перевірку.')));
+              } catch (error) {
+                setDialogState(() => sending = false);
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
+              }
+            }, child: sending ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Надіслати')),
+          ],
+        ),
+      ),
+    );
+    dateController.dispose(); lessonController.dispose(); urlController.dispose(); codeController.dispose(); passwordController.dispose();
+  }
+
   Future<void> _showCalendarSubscribeDialog() async {
     final webcal = buildCalendarSubscribeUri(widget.apiBaseUrl, _selectedGroup);
     if (webcal == null) {
@@ -2832,6 +2890,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
               onSelected: (v) {
                 if (v == 'bells') _showBellsSheet();
                 if (v == 'calendar') _showCalendarSubscribeDialog();
+                if (v == 'zoom') _showZoomProposalDialog();
               },
               itemBuilder: (ctx) => const [
                 PopupMenuItem(
@@ -2842,6 +2901,17 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                       Icon(Icons.access_time, size: 20),
                       SizedBox(width: 12),
                       Text('Розклад дзвінків'),
+                    ],
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'zoom',
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.video_call_outlined, size: 20),
+                      SizedBox(width: 12),
+                      Text('Запропонувати Zoom'),
                     ],
                   ),
                 ),
