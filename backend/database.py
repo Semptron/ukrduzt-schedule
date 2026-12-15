@@ -1,4 +1,5 @@
 import sqlite3
+import json
 from pathlib import Path
 from parser import normalize_teacher_name
 from quality import is_valid_group, is_valid_teacher, sanitize_lesson
@@ -130,6 +131,45 @@ def _create_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS schedule_change_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            group_name TEXT NOT NULL,
+            date TEXT NOT NULL,
+            lesson_number INTEGER NOT NULL,
+            action TEXT NOT NULL,
+            before_json TEXT,
+            after_json TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_schedule_change_events_group ON schedule_change_events(group_name, id DESC)")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS push_subscriptions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            endpoint TEXT NOT NULL UNIQUE,
+            subscription_json TEXT NOT NULL,
+            group_name TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_push_subscriptions_group ON push_subscriptions(group_name)")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS zoom_proposals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            group_name TEXT NOT NULL, date TEXT NOT NULL, lesson_number INTEGER NOT NULL,
+            meeting_url TEXT NOT NULL, meeting_code TEXT, meeting_password TEXT,
+            note TEXT, status TEXT NOT NULL DEFAULT 'pending',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            reviewed_at TEXT, reviewed_by TEXT
+        )"""
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_zoom_proposals_status ON zoom_proposals(status, id DESC)")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_lessons_group_date ON lessons(group_name, date)"
     )
@@ -528,15 +568,10 @@ def query_lessons(
 
     with get_connection() as conn:
         rows = conn.execute(sql, params).fetchall()
-        matched_rows: list[sqlite3.Row] = []
-        for r in rows:
-            if teacher_key:
-                row_teacher = r["teacher"]
-                if not row_teacher:
-                    continue
-                if teacher_key not in _normalize_search_key(row_teacher):
-                    continue
-            matched_rows.append(r)
+        # Deduplicate the complete candidate set BEFORE teacher filtering.
+        # Otherwise a portal row can leak through when a manual override
+        # changes the teacher name and the old teacher is searched.
+        matched_rows: list[sqlite3.Row] = list(rows)
 
         # Manual overrides portal: if a (date, group, lesson_number) exists in
         # both source types, keep only the manual row. This implements the
@@ -566,6 +601,13 @@ def query_lessons(
                     shadowed_keys.add(key)
                     continue  # portal row shadowed by a manual one
                 deduped_rows.append(r)
+
+        if teacher_key:
+            deduped_rows = [
+                r for r in deduped_rows
+                if r["teacher"]
+                and teacher_key in _normalize_search_key(r["teacher"])
+            ]
 
         deduped_rows.sort(
             key=lambda r: (
@@ -619,3 +661,99 @@ def get_recent_changes(limit: int = 20) -> list[dict]:
             (limit,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+def save_push_subscription(endpoint: str, subscription_json: str, group_name: str) -> None:
+    with get_connection() as conn:
+        conn.execute(
+            """INSERT INTO push_subscriptions(endpoint, subscription_json, group_name)
+               VALUES (?, ?, ?)
+               ON CONFLICT(endpoint) DO UPDATE SET
+                 subscription_json=excluded.subscription_json,
+                 group_name=excluded.group_name, updated_at=CURRENT_TIMESTAMP""",
+            (endpoint, subscription_json, group_name),
+        )
+        conn.commit()
+
+def delete_push_subscription(endpoint: str) -> bool:
+    with get_connection() as conn:
+        cur = conn.execute("DELETE FROM push_subscriptions WHERE endpoint = ?", (endpoint,))
+        conn.commit()
+        return cur.rowcount > 0
+
+def get_push_subscriptions(group_name: str | None = None) -> list[dict]:
+    with get_connection() as conn:
+        if group_name is None:
+            rows = conn.execute("SELECT * FROM push_subscriptions ORDER BY id").fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM push_subscriptions WHERE LOWER(group_name)=LOWER(?) ORDER BY id", (group_name,)).fetchall()
+        return [dict(row) for row in rows]
+
+def count_push_subscriptions() -> int:
+    with get_connection() as conn:
+        return int(conn.execute("SELECT COUNT(*) FROM push_subscriptions").fetchone()[0])
+
+
+def record_schedule_change_events(changes: list[dict]) -> int:
+    if not changes:
+        return 0
+    with get_connection() as conn:
+        conn.executemany(
+            """INSERT INTO schedule_change_events
+               (group_name, date, lesson_number, action, before_json, after_json)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            [
+                (item["group"], item["date"], int(item["lesson_number"]), item["action"],
+                 json.dumps(item.get("before"), ensure_ascii=False),
+                 json.dumps(item.get("after"), ensure_ascii=False))
+                for item in changes
+            ],
+        )
+        conn.commit()
+    return len(changes)
+
+def get_recent_schedule_change_events(limit: int = 30) -> list[dict]:
+    with get_connection() as conn:
+        rows = conn.execute(
+            """SELECT id, group_name, date, lesson_number, action, before_json, after_json, created_at
+               FROM schedule_change_events ORDER BY id DESC LIMIT ?""",
+            (limit,),
+        ).fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        item["before"] = json.loads(item.pop("before_json")) if item.get("before_json") else None
+        item["after"] = json.loads(item.pop("after_json")) if item.get("after_json") else None
+        result.append(item)
+    return result
+
+
+def create_zoom_proposal(group_name: str, date: str, lesson_number: int, meeting_url: str, meeting_code: str | None = None, meeting_password: str | None = None, note: str | None = None) -> int:
+    with get_connection() as conn:
+        cur = conn.execute(
+            "INSERT INTO zoom_proposals(group_name,date,lesson_number,meeting_url,meeting_code,meeting_password,note) VALUES (?,?,?,?,?,?,?)",
+            (group_name, date, lesson_number, meeting_url, meeting_code, meeting_password, note),
+        )
+        conn.commit()
+        return int(cur.lastrowid)
+
+def list_zoom_proposals(status: str | None = None, group_name: str | None = None, limit: int = 100) -> list[dict]:
+    sql = "SELECT id,group_name,date,lesson_number,meeting_url,meeting_code,meeting_password,note,status,created_at,reviewed_at,reviewed_by FROM zoom_proposals WHERE 1=1"
+    args: list = []
+    if status:
+        sql += " AND status=?"; args.append(status)
+    if group_name:
+        sql += " AND LOWER(group_name)=LOWER(?)"; args.append(group_name)
+    sql += " ORDER BY id DESC LIMIT ?"; args.append(max(1,min(int(limit),200)))
+    with get_connection() as conn:
+        return [dict(r) for r in conn.execute(sql,args).fetchall()]
+
+def review_zoom_proposal(proposal_id: int, status: str, reviewer: str) -> bool:
+    if status not in {"approved", "rejected"}: return False
+    with get_connection() as conn:
+        cur=conn.execute("UPDATE zoom_proposals SET status=?, reviewed_at=CURRENT_TIMESTAMP, reviewed_by=? WHERE id=? AND status='pending'",(status,reviewer,proposal_id))
+        conn.commit(); return cur.rowcount == 1
+
+def delete_zoom_proposal(proposal_id: int) -> bool:
+    with get_connection() as conn:
+        cur=conn.execute("DELETE FROM zoom_proposals WHERE id=?",(proposal_id,)); conn.commit(); return cur.rowcount == 1

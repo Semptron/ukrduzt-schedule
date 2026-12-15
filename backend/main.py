@@ -20,11 +20,14 @@ Concurrency model:
 
 import asyncio
 import io
+import hashlib
 import logging
+import json
 import os
 import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from urllib.parse import urlparse
 
 from tzutil import to_ics_utc
 from typing import Any
@@ -43,7 +46,7 @@ from fastapi import (
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, HTMLResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -56,6 +59,10 @@ from database import (
     list_manual_files,
     list_teachers,
     query_lessons,
+    save_push_subscription, delete_push_subscription,
+    get_push_subscriptions, count_push_subscriptions,
+    record_schedule_change_events, get_recent_schedule_change_events,
+    create_zoom_proposal, list_zoom_proposals, review_zoom_proposal, delete_zoom_proposal,
 )
 from parser import BELLS, parse_schedule_pdf_detailed
 from quality import pdf_date_status, sanitize_lessons, stale_lesson_warning
@@ -68,6 +75,7 @@ from json_logging import (
 )
 from scraper import run_sync, sha256_bytes
 from widget_endpoint import build_widget_payload
+from web_ui import (PUBLIC_HOME_HTML, ADMIN_HTML, SCHEDULE_HTML, TEACHERS_HTML, TEACHER_HTML, MANIFEST, SERVICE_WORKER, ICON_SVG)
 
 # Structured JSON logging: one JSON object per stdout line, with a per-request
 # id propagated via contextvars so every log line in an HTTP request (or a
@@ -117,6 +125,9 @@ _last_sync_stats: dict[str, Any] | None = None
 _last_sync_error: str | None = None
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+VAPID_PUBLIC_KEY = os.environ.get("VAPID_PUBLIC_KEY", "").strip()
+VAPID_PRIVATE_KEY = os.environ.get("VAPID_PRIVATE_KEY", "").strip()
+VAPID_CLAIMS_EMAIL = os.environ.get("VAPID_CLAIMS_EMAIL", "mailto:admin@example.com").strip()
 ALLOWED_UPLOAD_EXTS = {".pdf"}
 
 
@@ -126,6 +137,63 @@ def _normalize_query_text(value: str | None) -> str | None:
     cleaned = " ".join(value.split()).strip()
     return cleaned or None
 
+
+def _schedule_snapshot() -> dict[tuple, dict]:
+    """Return the effective timetable (manual rows shadow portal rows).
+
+    query_lessons() applies the same manual-over-portal precedence as the
+    public API and fetches the timetable in one database read.
+    """
+    snapshot: dict[tuple, dict] = {}
+    for item in query_lessons():
+        group_name = item.get("group") or item.get("group_name")
+        if not group_name:
+            continue
+        key = (group_name, str(item.get("date") or ""), int(item.get("lesson_number") or 0))
+        snapshot[key] = {k: item.get(k) for k in (
+            "time_start", "time_end", "subject", "room", "lesson_type", "teacher", "meeting_url"
+        )}
+    return snapshot
+
+def _diff_schedule_snapshots(before: dict[tuple, dict], after: dict[tuple, dict]) -> list[dict]:
+    changes = []
+    for key in sorted(set(before) | set(after)):
+        old, new = before.get(key), after.get(key)
+        if old == new:
+            continue
+        if old is None:
+            action = "added"
+        elif new is None:
+            action = "removed"
+        else:
+            action = "updated"
+        group_name, date, lesson_number = key
+        changes.append({"group": group_name, "date": date, "lesson_number": lesson_number,
+                        "action": action, "before": old, "after": new})
+    return changes
+
+def _send_schedule_pushes(changes: list[dict]) -> None:
+    if not (VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY):
+        return
+    try:
+        from push_notifications import send_group_push
+        grouped: dict[str, list[dict]] = {}
+        for change in changes:
+            grouped.setdefault(change["group"], []).append(change)
+        for group_name, group_changes in grouped.items():
+            subscriptions = get_push_subscriptions(group_name)
+            if subscriptions:
+                send_group_push(group_name, group_changes, subscriptions,
+                                VAPID_PRIVATE_KEY, VAPID_CLAIMS_EMAIL)
+    except Exception:
+        logger.exception("Could not dispatch schedule push notifications")
+
+def _notify_snapshot_diff(before: dict[tuple, dict]) -> list[dict]:
+    changes = _diff_schedule_snapshots(before, _schedule_snapshot())
+    if changes:
+        record_schedule_change_events(changes)
+        _send_schedule_pushes(changes)
+    return changes
 
 def _execute_sync_safe(force: bool = False) -> dict[str, Any] | None:
     """Run a sync under ``_sync_lock`` and update the shared stats.
@@ -147,7 +215,11 @@ def _execute_sync_safe(force: bool = False) -> dict[str, Any] | None:
         # (scraper, database, backup) share one id — invaluable when triaging
         # a sync that went wrong from a Render log stream.
         with with_request_id(f"sync-{new_request_id()}"):
+            notify_enabled = _initial_sync_done
+            before_snapshot = _schedule_snapshot() if notify_enabled else {}
             stats = run_sync(force=force)
+            if notify_enabled and stats and stats.get("updated_files", 0):
+                _notify_snapshot_diff(before_snapshot)
             _last_sync_stats = stats
             _last_sync_error = None
             _initial_sync_done = True
@@ -211,6 +283,10 @@ async def lifespan(app: FastAPI):
     # sync so the restored rows are visible immediately.
     if backup.is_enabled():
         backup.restore_if_empty()
+        # A restored backup may predate the current schema. Re-run idempotent
+        # initialization after restore so new tables (push subscriptions and
+        # change history) exist before the first background sync.
+        init_db()
     # Kick off the first sync immediately (non-blocking) so the API is ready
     # to serve stale/empty data with a 503 hint while the initial parse runs.
     _start_sync(force=False)
@@ -281,7 +357,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         # Allow only same-origin resources; the API serves no inline scripts
         # or remote assets, so default-src 'self' is sufficient.
-        response.headers["Content-Security-Policy"] = "default-src 'self'"
+        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
         return response
 
 
@@ -311,23 +387,330 @@ app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(RequestIdMiddleware)
 
 
-@app.api_route("/", methods=["GET", "HEAD"])
+@app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
 def root():
-    return {
-        "service": "ukrduzt-schedule",
-        "status": "ok",
-        "docs": "/docs",
-        "endpoints": [
-            "/api/v1/groups",
-            "/api/v1/teachers",
-            "/api/v1/schedule",
-            "/api/v1/stats",
-            "/api/v1/changes",
-            "/api/v1/sync",
-            "/api/v1/bells",
-            "/api/v1/version",
-        ],
+    return HTMLResponse(PUBLIC_HOME_HTML)
+
+
+# --- Protected admin dashboard and cron-job.org keep-alive endpoint --------
+import base64
+import hmac
+import json
+import secrets
+import time
+
+ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "admin")
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
+ADMIN_SESSION_SECRET = os.environ.get("ADMIN_SESSION_SECRET", "")
+CRON_PING_TOKEN = os.environ.get("CRON_PING_TOKEN", "")
+
+
+def _admin_secret() -> bytes:
+    return ADMIN_SESSION_SECRET.encode("utf-8")
+
+
+def _make_admin_cookie() -> str:
+    payload = base64.urlsafe_b64encode(json.dumps({"exp": int(time.time()) + 43200, "nonce": secrets.token_hex(8)}).encode()).decode().rstrip("=")
+    sig = hmac.new(_admin_secret(), payload.encode(), hashlib.sha256).hexdigest()
+    return payload + "." + sig
+
+
+def _admin_cookie_valid(request: Request) -> bool:
+    if not ADMIN_PASSWORD or not ADMIN_SESSION_SECRET:
+        return False
+    try:
+        payload, sig = request.cookies.get("ukrduzt_admin", "").rsplit(".", 1)
+        expected = hmac.new(_admin_secret(), payload.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected):
+            return False
+        data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        return int(data.get("exp", 0)) > int(time.time())
+    except Exception:
+        return False
+
+
+def _admin_required(request: Request) -> None:
+    if not _admin_cookie_valid(request):
+        raise HTTPException(status_code=401, detail="Потрібна авторизація адміністратора")
+
+
+@app.get("/api/v1/push/public-key")
+def push_public_key():
+    if not VAPID_PUBLIC_KEY:
+        raise HTTPException(status_code=503, detail="Push-сповіщення ще не налаштовані адміністратором")
+    return {"public_key": VAPID_PUBLIC_KEY}
+
+@app.post("/api/v1/push/subscribe", status_code=201)
+@limiter.limit("10/minute")
+async def push_subscribe(request: Request):
+    if not (VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY):
+        raise HTTPException(status_code=503, detail="Push-сповіщення ще не налаштовані")
+    try:
+        body = await request.json()
+        subscription = body.get("subscription") or {}
+        endpoint = str(subscription.get("endpoint") or "").strip()
+        group_name = _normalize_query_text(body.get("group"))
+        keys = subscription.get("keys") or {}
+        if not endpoint.startswith("https://") or not keys.get("p256dh") or not keys.get("auth"):
+            raise ValueError("Некоректна push-підписка")
+        if not group_name or group_name not in list_groups():
+            raise ValueError("Оберіть існуючу навчальну групу")
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    save_push_subscription(endpoint, json.dumps(subscription, ensure_ascii=False), group_name)
+    return {"status": "subscribed", "group": group_name}
+
+@app.delete("/api/v1/push/subscribe")
+@limiter.limit("10/minute")
+async def push_unsubscribe(request: Request):
+    try:
+        body = await request.json()
+        endpoint = str(body.get("endpoint") or "").strip()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Некоректний запит") from exc
+    if not endpoint.startswith("https://"):
+        raise HTTPException(status_code=400, detail="Некоректна адреса підписки")
+    delete_push_subscription(endpoint)
+    return {"status": "unsubscribed"}
+
+@app.post("/api/v1/zoom/proposals", status_code=201)
+@limiter.limit("3/hour")
+async def submit_zoom_proposal(request: Request):
+    try:
+        body = await request.json()
+        group_name = _normalize_query_text(body.get("group"))
+        date = str(body.get("date") or "").strip()
+        lesson_number = int(body.get("lesson_number") or 0)
+        meeting_url = str(body.get("meeting_url") or "").strip()
+        meeting_code = str(body.get("meeting_code") or "").strip()[:32] or None
+        meeting_password = str(body.get("meeting_password") or "").strip()[:64] or None
+        note = str(body.get("note") or "").strip()[:300] or None
+        # Honeypot: bots that fill the visually hidden field get a neutral success.
+        if str(body.get("website") or "").strip():
+            return {"status":"pending_review", "message":"Пропозицію прийнято на перевірку."}
+        parsed = urlparse(meeting_url)
+        if not group_name or group_name.casefold() not in {g.casefold() for g in list_groups()}: raise ValueError("Оберіть існуючу групу")
+        try: datetime.strptime(date, "%d.%m.%Y")
+        except ValueError as exc: raise ValueError("Вкажи коректну дату у форматі ДД.ММ.РРРР") from exc
+        if lesson_number < 1 or lesson_number > 12: raise ValueError("Некоректний номер пари")
+        if parsed.scheme != "https" or not (parsed.hostname == "zoom.us" or (parsed.hostname or "").endswith(".zoom.us")): raise ValueError("Дозволені лише офіційні HTTPS-посилання Zoom")
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    canonical_group = next(g for g in list_groups() if g.casefold() == group_name.casefold())
+    proposal_id = create_zoom_proposal(canonical_group,date,lesson_number,meeting_url,meeting_code,meeting_password,note)
+    return {"status":"pending_review", "id":proposal_id, "message":"Пропозицію надіслано адміністратору на перевірку."}
+
+@app.get("/api/v1/zoom/approved")
+def approved_zoom(group: str = Query(..., min_length=1, max_length=80)):
+    # Public schedule pages may reveal approved links and meeting IDs, but never
+    # expose stored passcodes without student authentication.
+    return {"items": [{k:v for k,v in item.items() if k != "meeting_password"} for item in list_zoom_proposals(status="approved", group_name=group)]}
+
+@app.get("/admin/api/zoom/proposals")
+def admin_zoom_proposals(request: Request, status_filter: str = Query("pending", alias="status")):
+    _admin_required(request)
+    if status_filter not in {"pending", "approved", "rejected"}: raise HTTPException(status_code=400, detail="Некоректний статус")
+    return {"proposals":list_zoom_proposals(status=status_filter)}
+
+@app.post("/admin/api/zoom/proposals/{proposal_id}/review")
+async def admin_review_zoom_proposal(request: Request, proposal_id: int):
+    _admin_required(request)
+    body=await request.json(); decision=str(body.get("decision") or "")
+    if decision not in {"approved", "rejected"}: raise HTTPException(status_code=400, detail="Некоректне рішення")
+    reviewer=os.environ.get("ADMIN_USERNAME", "admin")
+    if not review_zoom_proposal(proposal_id, decision, reviewer): raise HTTPException(status_code=404, detail="Очікувану пропозицію не знайдено")
+    return {"status":decision}
+
+@app.delete("/admin/api/zoom/proposals/{proposal_id}")
+def admin_delete_zoom_proposal(request: Request, proposal_id: int):
+    _admin_required(request)
+    if not delete_zoom_proposal(proposal_id): raise HTTPException(status_code=404, detail="Пропозицію не знайдено")
+    return {"status":"deleted"}
+
+@app.get("/admin/api/push/stats")
+def admin_push_stats(request: Request):
+    _admin_required(request)
+    return {"subscriptions": count_push_subscriptions(),
+            "configured": bool(VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY),
+            "recent_changes": get_recent_schedule_change_events(30)}
+
+@app.get("/schedule", response_class=HTMLResponse)
+def schedule_page():
+    return HTMLResponse(SCHEDULE_HTML, headers={"Cache-Control": "public, max-age=60"})
+
+
+@app.get("/teachers", response_class=HTMLResponse)
+def teachers_page():
+    return HTMLResponse(TEACHERS_HTML, headers={"Cache-Control": "public, max-age=300"})
+
+
+@app.get("/teacher", response_class=HTMLResponse)
+def teacher_page():
+    return HTMLResponse(TEACHER_HTML, headers={"Cache-Control": "public, max-age=60"})
+
+
+@app.get("/manifest.webmanifest")
+def web_manifest():
+    return JSONResponse(MANIFEST, media_type="application/manifest+json", headers={"Cache-Control": "public, max-age=3600"})
+
+
+@app.get("/sw.js")
+def service_worker():
+    return PlainTextResponse(SERVICE_WORKER, media_type="application/javascript", headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
+
+
+@app.get("/icon.svg")
+def app_icon():
+    return Response(ICON_SVG, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/icon-{size}.png")
+def app_icon_png(size: int):
+    if size not in (192, 512):
+        raise HTTPException(status_code=404, detail="Icon not found")
+    icon_path = os.path.join(os.path.dirname(__file__), f"icon-{size}.png")
+    try:
+        with open(icon_path, "rb") as icon_file:
+            content = icon_file.read()
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail="Icon not found") from exc
+    return Response(content, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/admin", response_class=HTMLResponse)
+def admin_page():
+    # Keep the private entry point out of search indexes and intermediary caches.
+    return HTMLResponse(ADMIN_HTML, headers={"Cache-Control": "no-store, max-age=0", "X-Robots-Tag": "noindex, nofollow, noarchive"})
+
+
+@app.get("/robots.txt", response_class=PlainTextResponse)
+def robots_txt():
+    return PlainTextResponse("User-agent: *\nDisallow: /admin\n", headers={"Cache-Control": "public, max-age=3600"})
+
+
+@app.post("/admin/login")
+@limiter.limit("10/minute")
+async def admin_login(request: Request):
+    if not ADMIN_PASSWORD or not ADMIN_SESSION_SECRET:
+        raise HTTPException(status_code=503, detail="Задай ADMIN_PASSWORD та ADMIN_SESSION_SECRET у Render Environment")
+    try:
+        data = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Очікується JSON")
+    username, password = str(data.get("username", "")), str(data.get("password", ""))
+    if not hmac.compare_digest(username, ADMIN_USERNAME) or not hmac.compare_digest(password, ADMIN_PASSWORD):
+        raise HTTPException(status_code=401, detail="Невірний логін або пароль")
+    response = JSONResponse({"status": "ok"})
+    response.set_cookie("ukrduzt_admin", _make_admin_cookie(), httponly=True, secure=True, samesite="strict", max_age=43200, path="/")
+    return response
+
+
+@app.post("/admin/logout")
+def admin_logout():
+    response = JSONResponse({"status": "ok"})
+    response.delete_cookie("ukrduzt_admin", path="/")
+    return response
+
+
+@app.get("/admin/api/session")
+def admin_session(request: Request):
+    _admin_required(request)
+    return {"authenticated": True}
+
+
+@app.get("/admin/api/uploads")
+def admin_uploads(request: Request):
+    _admin_required(request)
+    return {"uploads": list_manual_files()}
+
+
+@app.post("/admin/api/sync")
+@limiter.limit("5/minute")
+def admin_sync(request: Request, force: bool = Query(False)):
+    _admin_required(request)
+    return {"status": "started" if _start_sync(force=force) else "already_running", "force": force}
+
+
+@app.post("/admin/api/upload")
+@limiter.limit("5/minute")
+async def admin_upload(request: Request, file: UploadFile = File(...), note: str | None = Form(default=None)):
+    _admin_required(request)
+    original_name = (file.filename or "manual.pdf").strip()
+    if not original_name.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Підтримуються лише PDF-файли")
+    raw = await _read_pdf_upload(file)
+    before_snapshot = _schedule_snapshot()
+    try:
+        bundle = parse_schedule_pdf_detailed(io.BytesIO(raw), filename=original_name)
+        lessons = sanitize_lessons(bundle.get("lessons") or [])
+        if not lessons:
+            raise ValueError("У PDF не знайдено пар")
+        result = add_manual_file(original_name=original_name, file_hash=sha256_bytes(raw), items=lessons, warnings_count=len(bundle.get("warnings") or []), note=note)
+        _notify_snapshot_diff(before_snapshot)
+        backup.backup_database(reason="manual")
+        return {"status": "ok", "manual_id": result["manual_id"], "lessons_added": result["lessons"]}
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Не вдалося обробити PDF: {exc}") from exc
+
+
+@app.delete("/admin/api/uploads/{manual_id}")
+@limiter.limit("10/minute")
+def admin_delete_upload(request: Request, manual_id: int):
+    _admin_required(request)
+    before_snapshot = _schedule_snapshot()
+    if not delete_manual_file(manual_id):
+        raise HTTPException(status_code=404, detail="Файл не знайдено")
+    _notify_snapshot_diff(before_snapshot)
+    return {"status": "deleted"}
+
+
+@app.post("/admin/api/cron/create")
+@limiter.limit("3/minute")
+async def admin_create_cron(request: Request):
+    _admin_required(request)
+    data = await request.json()
+    api_key = str(data.get("api_key", "")).strip()
+    if not api_key or len(api_key) > 256:
+        raise HTTPException(status_code=400, detail="Вкажи дійсний API key cron-job.org")
+    if not CRON_PING_TOKEN:
+        raise HTTPException(status_code=503, detail="Не налаштовано CRON_PING_TOKEN у Render Environment")
+    payload = {
+        "job": {
+            "title": "UkrDUZT Render keep-alive",
+            "enabled": True,
+            "saveResponses": True,
+            "url": str(request.base_url).rstrip("/") + "/api/v1/cron/ping",
+            "requestMethod": 0,
+            "extendedData": {"headers": {"X-Cron-Secret": CRON_PING_TOKEN}},
+            "schedule": {
+                "timezone": "Europe/Kyiv", "expiresAt": 0,
+                "hours": [-1], "mdays": [-1],
+                "minutes": [0, 15, 30, 45], "months": [-1], "wdays": [-1],
+            },
+        }
     }
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            result = await client.put("https://api.cron-job.org/jobs", headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}, json=payload)
+        if result.status_code not in (200, 201):
+            detail = "API cron-job.org відхилив запит"
+            try:
+                detail = result.json().get("message") or result.json().get("error") or detail
+            except Exception:
+                pass
+            raise HTTPException(status_code=502, detail=f"{detail} (HTTP {result.status_code})")
+        return result.json()
+    except HTTPException:
+        raise
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Не вдалося зв’язатися з cron-job.org: {exc}") from exc
+
+
+@app.get("/api/v1/cron/ping")
+def cron_ping(x_cron_secret: str | None = Header(default=None, alias="X-Cron-Secret")):
+    if not CRON_PING_TOKEN or not x_cron_secret or not hmac.compare_digest(x_cron_secret, CRON_PING_TOKEN):
+        raise HTTPException(status_code=403, detail="Invalid cron secret")
+    return {"status": "ok", "service": "ukrduzt-schedule", "timestamp": int(time.time())}
 
 
 @app.api_route("/health", methods=["GET", "HEAD"])
@@ -711,7 +1094,7 @@ def get_schedule_ics(
         ltype = (it.get("lesson_type") or "").strip()
         room = (it.get("room") or "").strip()
         teacher_name = (it.get("teacher") or "").strip()
-        group_name = (it.get("group_name") or clean_group or "").strip()
+        group_name = (it.get("group") or it.get("group_name") or clean_group or "").strip()
         lnum = it.get("lesson_number")
         type_suffix = f" ({ltype})" if ltype else ""
         desc_parts = [p for p in [
@@ -721,13 +1104,18 @@ def get_schedule_ics(
         ] if p]
         lines += [
             "BEGIN:VEVENT",
-            f"UID:ukrduzt-{d_raw}-{lnum}-{group_name}@ukrduzt",
+            f"UID:ukrduzt-{hashlib.sha256((d_raw + '|' + str(lnum) + '|' + group_name).encode('utf-8')).hexdigest()}@ukrduzt",
             f"DTSTAMP:{stamp}",
             f"DTSTART:{to_ics_utc(start)}",
             f"DTEND:{to_ics_utc(end)}",
             f"SUMMARY:{_escape_ics(subject)}{type_suffix}",
             f"LOCATION:{_escape_ics(room)}",
             f"DESCRIPTION:{_escape_ics(' / '.join(desc_parts))}",
+            "BEGIN:VALARM",
+            "TRIGGER:-PT15M",
+            "ACTION:DISPLAY",
+            f"DESCRIPTION:{_escape_ics('Нагадування: ' + subject)}",
+            "END:VALARM",
             "END:VEVENT",
         ]
     lines.append("END:VCALENDAR")
@@ -871,6 +1259,7 @@ async def upload_manual_schedule(
         )
 
     raw = await _read_pdf_upload(file)
+    before_snapshot = _schedule_snapshot()
 
     # --- parse in memory --------------------------------------------------
     try:
@@ -899,6 +1288,7 @@ async def upload_manual_schedule(
             warnings_count=len(warnings),
             note=note,
         )
+        _notify_snapshot_diff(before_snapshot)
     except Exception as exc:
         logger.warning("Manual upload persist failed for %s: %s", original_name, exc)
         raise HTTPException(
@@ -947,10 +1337,12 @@ def remove_upload(
     again for those pairs. Requires ``X-Sync-Token`` when ``SYNC_TOKEN`` is set.
     """
     _require_sync_token(x_sync_token)
+    before_snapshot = _schedule_snapshot()
     deleted = delete_manual_file(manual_id)
     if not deleted:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Файл із id={manual_id} не знайдено",
         )
+    _notify_snapshot_diff(before_snapshot)
     return {"status": "deleted", "manual_id": manual_id}
