@@ -26,8 +26,6 @@ const String kMoodleUrl = 'https://do.kart.edu.ua/';
 const String kZoomAppUrl = 'https://zoom.us/join';
 const String kMeetingsPrefsKey = 'ukrduzt_zoom_configs_v1';
 const String kNotesPrefsKey = 'ukrduzt_lesson_notes_v1';
-const String kHomeworkPrefsKey = 'ukrduzt_lesson_homework_v1';
-const String kMaterialsPrefsKey = 'ukrduzt_subject_materials_v1';
 const String kSelectedGroupPrefsKey = 'ukrduzt_selected_group_v1';
 const String kGroupsCachePrefsKey = 'ukrduzt_groups_cache_v2';
 // Separate cache for the curator-only group list (source=manual) so flipping
@@ -240,32 +238,6 @@ class ZoomAccessConfig {
       url: json['url'] as String?,
       meetingCode: json['meeting_code'] as String?,
       password: json['password'] as String?,
-    );
-  }
-}
-
-class StudyMaterialItem {
-  final String title;
-  final String urlOrNote;
-  final String addedAt;
-
-  const StudyMaterialItem({
-    required this.title,
-    required this.urlOrNote,
-    required this.addedAt,
-  });
-
-  Map<String, dynamic> toJson() => {
-        'title': title,
-        'url_or_note': urlOrNote,
-        'added_at': addedAt,
-      };
-
-  factory StudyMaterialItem.fromJson(Map<String, dynamic> json) {
-    return StudyMaterialItem(
-      title: (json['title'] as String?) ?? 'Матеріал',
-      urlOrNote: (json['url_or_note'] as String?) ?? '',
-      addedAt: (json['added_at'] as String?) ?? '',
     );
   }
 }
@@ -489,8 +461,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
   bool _hasManualData = false;
   Map<String, ZoomAccessConfig> _zoomConfigs = {};
   Map<String, String> _lessonNotes = {};
-  Map<String, String> _lessonHomework = {};
-  Map<String, List<StudyMaterialItem>> _subjectMaterials = {};
   int _reminderLeadMin = 0;
   bool _loading = true;
   bool _offlineBanner = false;
@@ -644,29 +614,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       try {
         final decoded = jsonDecode(rawNotes) as Map<String, dynamic>;
         _lessonNotes = decoded.map((k, v) => MapEntry(k, v.toString()));
-      } catch (_) {}
-    }
-
-    final rawHomework = prefs.getString(kHomeworkPrefsKey);
-    if (rawHomework != null && rawHomework.isNotEmpty) {
-      try {
-        final decoded = jsonDecode(rawHomework) as Map<String, dynamic>;
-        _lessonHomework = decoded.map((k, v) => MapEntry(k, v.toString()));
-      } catch (_) {}
-    }
-
-    final rawMaterials = prefs.getString(kMaterialsPrefsKey);
-    if (rawMaterials != null && rawMaterials.isNotEmpty) {
-      try {
-        final decoded = jsonDecode(rawMaterials) as Map<String, dynamic>;
-        _subjectMaterials = decoded.map(
-          (k, v) => MapEntry(
-            k,
-            (v as List<dynamic>)
-                .map((e) => StudyMaterialItem.fromJson(e as Map<String, dynamic>))
-                .toList(),
-          ),
-        );
       } catch (_) {}
     }
 
@@ -865,48 +812,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(kNotesPrefsKey, jsonEncode(_lessonNotes));
-  }
-
-  Future<void> _saveHomework(LessonModel lesson, String? homework) async {
-    final key = buildNoteKey(lesson);
-    final cleaned = (homework ?? '').trim();
-
-    if (mounted) {
-      setState(() {
-        if (cleaned.isEmpty) {
-          _lessonHomework.remove(key);
-        } else {
-          _lessonHomework[key] = cleaned;
-        }
-      });
-    }
-
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(kHomeworkPrefsKey, jsonEncode(_lessonHomework));
-  }
-
-  String _materialSubjectKey(LessonModel lesson) =>
-      lesson.subject.trim().toLowerCase();
-
-  Future<void> _saveMaterials(
-    LessonModel lesson,
-    List<StudyMaterialItem> items,
-  ) async {
-    final key = _materialSubjectKey(lesson);
-    if (mounted) {
-      setState(() {
-        if (items.isEmpty) {
-          _subjectMaterials.remove(key);
-        } else {
-          _subjectMaterials[key] = items;
-        }
-      });
-    }
-    final prefs = await SharedPreferences.getInstance();
-    final encoded = _subjectMaterials.map(
-      (k, v) => MapEntry(k, v.map((e) => e.toJson()).toList()),
-    );
-    await prefs.setString(kMaterialsPrefsKey, jsonEncode(encoded));
   }
 
   Future<void> _rescheduleReminders() async {
@@ -1644,11 +1549,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
         }
       }
 
-      final hw = _lessonHomework[buildNoteKey(item)];
-      if (hw != null && hw.trim().isNotEmpty) {
-        buffer.writeln('📌 Завдання: ${hw.trim()}');
-      }
-
       final note = _lessonNotes[buildNoteKey(item)];
       if (note != null && note.trim().isNotEmpty) {
         buffer.writeln('📝 ${note.trim()}');
@@ -1907,35 +1807,21 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     }
   }
 
-  Future<void> _showNoteAndHomeworkDialog(LessonModel lesson) async {
+  Future<void> _showNoteDialog(LessonModel lesson) async {
     final key = buildNoteKey(lesson);
-    final hwController =
-        TextEditingController(text: _lessonHomework[key] ?? '');
     final noteController = TextEditingController(text: _lessonNotes[key] ?? '');
-    final shortDate =
-        lesson.date.length >= 5 ? lesson.date.substring(0, 5) : lesson.date;
 
     final saved = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Завдання та нотатка'),
+        title: const Text('Особиста нотатка'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               TextField(
-                controller: hwController,
-                maxLines: 2,
-                decoration: InputDecoration(
-                  labelText: 'Завдання / дедлайн',
-                  hintText: 'Напр.: Домашня робота №3 (до $shortDate)',
-                  border: const OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
                 controller: noteController,
-                maxLines: 3,
+                maxLines: 4,
                 decoration: const InputDecoration(
                   labelText: 'Особиста нотатка',
                   hintText: 'Контрольна, тема семінару, вимоги викладача...',
@@ -1959,173 +1845,9 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     );
 
     if (saved == true && mounted) {
-      await _saveHomework(lesson, hwController.text);
       await _saveNote(lesson, noteController.text);
     }
-    hwController.dispose();
     noteController.dispose();
-  }
-
-  Future<void> _showMaterialsSheet(LessonModel lesson) async {
-    final key = _materialSubjectKey(lesson);
-    final currentList = List<StudyMaterialItem>.from(
-      _subjectMaterials[key] ?? const [],
-    );
-    final titleCtrl = TextEditingController();
-    final linkCtrl = TextEditingController();
-
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: _kCardBg,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) => SafeArea(
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(
-              16,
-              16,
-              16,
-              16 + MediaQuery.of(ctx).viewInsets.bottom,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(Icons.folder_special, color: _kGoldLight),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Матеріали • ${lesson.subject}',
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    TextButton.icon(
-                      onPressed: () => _openExternalUrl(kMoodleUrl),
-                      icon: const Icon(Icons.school_outlined, size: 18),
-                      label: const Text('Moodle'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                if (currentList.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 12),
-                    child: Text(
-                      'Поки немає збережених файлів чи посилань для цього предмета. Додайте посилання на конспект, Google Drive чи PDF-методичку нижче.',
-                      style: TextStyle(fontSize: 13, color: Color(0xFFA6B0C3)),
-                    ),
-                  )
-                else
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 220),
-                    child: ListView.separated(
-                      shrinkWrap: true,
-                      itemCount: currentList.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 6),
-                      itemBuilder: (_, idx) {
-                        final item = currentList[idx];
-                        final isUrl = item.urlOrNote.startsWith('http://') ||
-                            item.urlOrNote.startsWith('https://');
-                        return Container(
-                          decoration: BoxDecoration(
-                            color: _kChipBg,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: _kBorderColor),
-                          ),
-                          child: ListTile(
-                            dense: true,
-                            leading: Icon(
-                              isUrl ? Icons.link : Icons.description_outlined,
-                              color: _kGoldLight,
-                            ),
-                            title: Text(
-                              item.title,
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.w600),
-                            ),
-                            subtitle: Text(
-                              item.urlOrNote,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            onTap: isUrl
-                                ? () => _openExternalUrl(item.urlOrNote)
-                                : () => _copyText(item.title, item.urlOrNote),
-                            trailing: IconButton(
-                              icon: const Icon(Icons.delete_outline, size: 20),
-                              onPressed: () async {
-                                setSheetState(() {
-                                  currentList.removeAt(idx);
-                                });
-                                await _saveMaterials(lesson, currentList);
-                              },
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: titleCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Назва матеріалу',
-                    hintText: 'Напр.: Методичка до практичної №3',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: linkCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Посилання або нотатка',
-                          hintText: 'https://drive.google.com/... або стор. 42',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    FilledButton(
-                      onPressed: () async {
-                        final t = titleCtrl.text.trim();
-                        final u = linkCtrl.text.trim();
-                        if (t.isEmpty && u.isEmpty) return;
-                        setSheetState(() {
-                          currentList.add(
-                            StudyMaterialItem(
-                              title: t.isEmpty ? 'Матеріал' : t,
-                              urlOrNote: u.isEmpty ? t : u,
-                              addedAt: _formatDateDdMmYyyy(kyivToday()),
-                            ),
-                          );
-                          titleCtrl.clear();
-                          linkCtrl.clear();
-                        });
-                        await _saveMaterials(lesson, currentList);
-                      },
-                      child: const Text('Додати'),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-
-    titleCtrl.dispose();
-    linkCtrl.dispose();
   }
 
   DateTime? _parseLessonDateTime(String dateDdMmYyyy, String hhmm) {
@@ -2983,12 +2705,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                       final zoomCfg = _getZoomConfig(item);
                                       final noteKey = buildNoteKey(item);
                                       final note = _lessonNotes[noteKey];
-                                      final homework = _lessonHomework[noteKey];
-                                      final materialsCount =
-                                          (_subjectMaterials[
-                                                      _materialSubjectKey(item)] ??
-                                                  const [])
-                                              .length;
 
                                       final metaParts = <String>[
                                         item.date,
@@ -3091,75 +2807,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                                     ),
                                                   ],
                                                 ),
-                                                const SizedBox(height: 8),
-                                                InkWell(
-                                                  onTap: () =>
-                                                      _showNoteAndHomeworkDialog(
-                                                          item),
-                                                  borderRadius:
-                                                      BorderRadius.circular(20),
-                                                  child: Container(
-                                                    width: double.infinity,
-                                                    padding: const EdgeInsets
-                                                        .symmetric(
-                                                      horizontal: 12,
-                                                      vertical: 7,
-                                                    ),
-                                                    decoration: BoxDecoration(
-                                                      gradient: LinearGradient(
-                                                        colors: [
-                                                          const Color(0xFF4F4222)
-                                                              .withOpacity(0.75),
-                                                          const Color(0xFF28241C),
-                                                        ],
-                                                      ),
-                                                      borderRadius:
-                                                          BorderRadius.circular(
-                                                              20),
-                                                      border: Border.all(
-                                                        color: _kGoldLight
-                                                            .withOpacity(0.55),
-                                                      ),
-                                                    ),
-                                                    child: Row(
-                                                      children: [
-                                                        const Icon(
-                                                          Icons
-                                                              .edit_note_rounded,
-                                                          size: 17,
-                                                          color: _kGoldLight,
-                                                        ),
-                                                        const SizedBox(width: 6),
-                                                        Expanded(
-                                                          child: Text(
-                                                            homework != null &&
-                                                                    homework
-                                                                        .isNotEmpty
-                                                                ? 'Завдання: $homework'
-                                                                : 'Додати завдання / дедлайн...',
-                                                            maxLines: 1,
-                                                            overflow:
-                                                                TextOverflow
-                                                                    .ellipsis,
-                                                            style: TextStyle(
-                                                              fontSize: 12.5,
-                                                              fontWeight:
-                                                                  FontWeight
-                                                                      .w600,
-                                                              color: homework !=
-                                                                          null &&
-                                                                      homework
-                                                                          .isNotEmpty
-                                                                  ? Colors.white
-                                                                  : Colors
-                                                                      .white70,
-                                                            ),
-                                                          ),
-                                                        ),
-                                                      ],
-                                                    ),
-                                                  ),
-                                                ),
                                                 if (zoomCfg != null &&
                                                     zoomCfg.mode ==
                                                         'credentials') ...[
@@ -3253,16 +2900,24 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                                             _showZoomDialog(item);
                                                           }
                                                         },
-                                                        // Long-press opens
-                                                        // the editor so an
-                                                        // existing Zoom link
-                                                        // can be changed —
-                                                        // replaces the old
-                                                        // duplicate 'Змінити
-                                                        // Zoom' button.
+                                                        // Long-press opens the
+                                                        // editor to change an
+                                                        // existing Zoom link.
                                                         onLongPress: () =>
                                                             _showZoomDialog(item),
                                                       ),
+                                                    ),
+                                                    const SizedBox(width: 8),
+                                                    // Explicit edit button: a
+                                                    // pencil icon next to Zoom
+                                                    // so replacing an existing
+                                                    // link is discoverable —
+                                                    // long-press alone wasn't.
+                                                    _buildDarkPillButton(
+                                                      icon: Icons.edit_outlined,
+                                                      label: 'Змінити',
+                                                      onTap: () =>
+                                                          _showZoomDialog(item),
                                                     ),
                                                     const SizedBox(width: 8),
                                                     _buildDarkPillButton(
@@ -3270,27 +2925,8 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                                           .note_add_outlined,
                                                       label: 'Нотатка',
                                                       onTap: () =>
-                                                          _showNoteAndHomeworkDialog(
+                                                          _showNoteDialog(
                                                               item),
-                                                    ),
-                                                  ],
-                                                ),
-                                                const SizedBox(height: 8),
-                                                Row(
-                                                  children: [
-                                                    Expanded(
-                                                      child: _buildDarkPillButton(
-                                                        icon: Icons
-                                                            .folder_outlined,
-                                                        label: materialsCount >
-                                                                0
-                                                            ? 'Матеріали ($materialsCount) 📚'
-                                                            : 'Матеріали 📚',
-                                                        goldIcon: false,
-                                                        onTap: () =>
-                                                            _showMaterialsSheet(
-                                                                item),
-                                                      ),
                                                     ),
                                                   ],
                                                 ),

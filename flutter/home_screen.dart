@@ -24,7 +24,6 @@ import 'schedule_screen.dart'
         ZoomAccessConfig,
         buildNoteKey,
         displayTeacher,
-        kHomeworkPrefsKey,
         kMeetingsPrefsKey,
         kNotesPrefsKey,
         kReminderLeadMinutesPrefsKey,
@@ -130,7 +129,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<LessonModel> _lessons = [];
   Map<String, ZoomAccessConfig> _zoomConfigs = {};
   Map<String, String> _notes = {};
-  Map<String, String> _homework = {};
   int _reminderMinutes = 5;
   bool _loading = true;
 
@@ -160,7 +158,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final group = prefs.getString(kSelectedGroupPrefsKey);
       final zoomRaw = prefs.getString(kMeetingsPrefsKey);
       final notesRaw = prefs.getString(kNotesPrefsKey);
-      final hwRaw = prefs.getString(kHomeworkPrefsKey);
       final reminderStr = prefs.getString(kReminderLeadMinutesPrefsKey);
 
       Map<String, ZoomAccessConfig> zoom = {};
@@ -184,14 +181,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         } catch (_) {}
       }
 
-      Map<String, String> hw = {};
-      if (hwRaw != null && hwRaw.isNotEmpty) {
-        try {
-          final decoded = jsonDecode(hwRaw) as Map<String, dynamic>;
-          hw = decoded.map((k, v) => MapEntry(k, (v ?? '').toString()));
-        } catch (_) {}
-      }
-
       List<LessonModel> lessons = [];
       final g = (group != null && group.isNotEmpty) ? group : null;
       if (g != null) {
@@ -212,7 +201,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _lessons = lessons;
         _zoomConfigs = zoom;
         _notes = notes;
-        _homework = hw;
         _reminderMinutes = int.tryParse(reminderStr ?? '') ?? 5;
         _loading = false;
       });
@@ -292,11 +280,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final d = _parseDdMmYyyy(firstDate);
     if (d == null) return null;
     return _NextDay(d, day);
-  }
-
-  String? _homeworkFor(LessonModel l) {
-    final v = _homework[buildNoteKey(l)];
-    return (v != null && v.trim().isNotEmpty) ? v.trim() : null;
   }
 
   String? _noteFor(LessonModel l) {
@@ -676,7 +659,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 valueColor: const AlwaysStoppedAnimation<Color>(_kGold),
               ),
             ),
-            if (_homeworkFor(l) != null || _noteFor(l) != null) ...[
+            if (_noteFor(l) != null) ...[
               const SizedBox(height: 12),
               _notePreviewLine(l),
             ],
@@ -725,7 +708,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               const SizedBox(height: 4),
               Text(teacher, style: const TextStyle(fontSize: kBodyText)),
             ],
-            if (_homeworkFor(l) != null || _noteFor(l) != null) ...[
+            if (_noteFor(l) != null) ...[
               const SizedBox(height: 12),
               _notePreviewLine(l),
             ],
@@ -897,28 +880,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _notePreviewLine(LessonModel l) {
-    final hw = _homeworkFor(l);
     final note = _noteFor(l);
-    final text = hw ?? note;
-    if (text == null) return const SizedBox.shrink();
-    final isHw = hw != null;
+    if (note == null) return const SizedBox.shrink();
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(
-          isHw ? Icons.assignment : Icons.sticky_note_2,
+        const Icon(
+          Icons.sticky_note_2,
           size: 16,
-          color: isHw ? Colors.amber : Colors.cyan,
+          color: Colors.cyan,
         ),
         const SizedBox(width: 6),
         Expanded(
           child: Text(
-            text,
+            note,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
+            style: const TextStyle(
               fontSize: 14,
-              color: isHw ? Colors.amber : Colors.cyan,
+              color: Colors.cyan,
             ),
           ),
         ),
@@ -993,7 +973,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Widget _remainingTile(LessonModel l) {
     final cfg = getZoomConfig(l, _zoomConfigs);
-    final hasNote = _homeworkFor(l) != null || _noteFor(l) != null;
+    final hasNote = _noteFor(l) != null;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: InkWell(
