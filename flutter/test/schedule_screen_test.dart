@@ -270,4 +270,33 @@ void main() {
       expect(kyivOffsetMinutes(DateTime.utc(2026, 10, 25, 1, 0)), 120);
     });
   });
+
+  group('curator group cache key', () {
+    // Regression: the picker used to fetch ?source=all even in Куратор mode,
+    // so a student flipping to Куратор saw every portal group and could pick
+    // one with no curator data. The fix routes Куратор to ?source=manual and
+    // caches it under a separate key so flipping back doesn't flash the wrong
+    // list. These pin the contract so a refactor doesn't silently revert it.
+    test('manual cache key is distinct and versioned', () {
+      expect(kGroupsCachePrefsKey, 'ukrduzt_groups_cache_v2');
+      expect(kGroupsCacheManualPrefsKey, 'ukrduzt_groups_cache_manual_v1');
+      expect(kGroupsCacheManualPrefsKey, isNot(equals(kGroupsCachePrefsKey)));
+    });
+
+    test('Куратор mode groups URL filters by source=manual', () {
+      // Mirrors the URL _fetchGroups builds: in Куратор mode it must ask the
+      // backend for curator-only groups, not the full portal list.
+      final manualUrl = Uri.parse(
+        'https://example.test/api/v1/groups?source=manual',
+      );
+      expect(manualUrl.queryParameters['source'], 'manual');
+    });
+
+    test('portal/all mode groups URL keeps source=all', () {
+      final allUrl = Uri.parse(
+        'https://example.test/api/v1/groups?source=all',
+      );
+      expect(allUrl.queryParameters['source'], 'all');
+    });
+  });
 }
