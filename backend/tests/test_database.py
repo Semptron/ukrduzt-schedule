@@ -216,3 +216,145 @@ def test_delete_manual_file_returns_false_for_missing_id(monkeypatch):
     with database.get_connection() as conn:
         n = conn.execute("SELECT COUNT(*) FROM change_logs").fetchone()[0]
     assert n == 0
+
+
+# ---------------------------------------------------------------------------
+# DB path resolver — recovers from a typo'd seed filename (hedule.db etc.)
+# ---------------------------------------------------------------------------
+# Regression: uploading the seed DB via the GitHub web UI mangled "schedule.db"
+# to "hedule.db" (lost the "sc" prefix). The container then shipped a dead seed
+# while init_db silently created a fresh empty schedule.db, leaving the schedule
+# empty until a sync finished. The resolver scans data/ for a real seeded DB.
+
+import sqlite3 as _sqlite3
+
+
+def _make_seeded_db(path: pathlib.Path, lessons: int = 5) -> None:
+    """Create a real schedule-shaped SQLite DB with `lessons` rows."""
+    conn = _sqlite3.connect(str(path))
+    conn.execute(
+        "CREATE TABLE lessons (id INTEGER PRIMARY KEY, group_name TEXT)"
+    )
+    conn.executemany(
+        "INSERT INTO lessons (group_name) VALUES (?)",
+        [("101-ЛЛГ-з26",)] * lessons,
+    )
+    conn.commit()
+    conn.close()
+
+
+def _make_empty_db(path: pathlib.Path) -> None:
+    """A SQLite DB with no lessons table (a scratch / fresh-init file)."""
+    conn = _sqlite3.connect(str(path))
+    conn.execute("CREATE TABLE scratch (id INTEGER)")
+    conn.commit()
+    conn.close()
+
+
+def _resolve_in(tmp_dir: pathlib.Path) -> pathlib.Path:
+    """Point database.DB_DIR at tmp_dir and re-resolve. Returns chosen path."""
+    monkey_db_dir = tmp_dir
+    # _resolve_db_path reads the module-level DB_DIR; patch it then re-run.
+    orig_dir = database.DB_DIR
+    database.DB_DIR = monkey_db_dir
+    try:
+        return database._resolve_db_path()
+    finally:
+        database.DB_DIR = orig_dir
+
+
+def test_resolver_prefers_canonical_when_present_and_seeded(tmp_path):
+    """schedule.db with real data wins over a hedule.db neighbour."""
+    (tmp_path).mkdir(exist_ok=True)
+    _make_seeded_db(tmp_path / "schedule.db", lessons=10)
+    _make_seeded_db(tmp_path / "hedule.db", lessons=5)
+    assert _resolve_in(tmp_path).name == "schedule.db"
+
+
+def test_resolver_adopts_hedule_db_when_canonical_missing(tmp_path):
+    """The historical 'hedule.db' typo is adopted when schedule.db is absent."""
+    _make_seeded_db(tmp_path / "hedule.db", lessons=2707)
+    chosen = _resolve_in(tmp_path)
+    assert chosen.name == "hedule.db"
+
+
+def test_resolver_adopts_hedule_when_canonical_empty(tmp_path):
+    """An empty canonical (init_db just made it) must NOT shadow a real seed.
+
+    This is the Render scenario: container starts, init_db creates an empty
+    schedule.db, but hedule.db ships with 2707 lessons next to it. The resolver
+    must pick the seeded one or the schedule looks empty until sync finishes.
+    """
+    _make_empty_db(tmp_path / "schedule.db")  # fresh, no lessons table
+    _make_seeded_db(tmp_path / "hedule.db", lessons=2707)
+    chosen = _resolve_in(tmp_path)
+    assert chosen.name == "hedule.db"
+
+
+def test_resolver_ignores_non_sqlite_files(tmp_path):
+    """A random binary file renamed to .db is never adopted."""
+    (tmp_path / "junk.db").write_bytes(b"\x00" * 100)
+    _make_seeded_db(tmp_path / "hedule.db", lessons=3)
+    assert _resolve_in(tmp_path).name == "hedule.db"
+
+
+def test_resolver_ignores_scratch_db_with_no_lessons(tmp_path):
+    """A scratch.db (SQLite but no lessons table) can't hijack the schedule."""
+    _make_empty_db(tmp_path / "scratch.db")
+    # No seeded candidate, no name-matched file → fall back to canonical.
+    chosen = _resolve_in(tmp_path)
+    assert chosen.name == "schedule.db"
+
+
+def test_resolver_falls_back_to_canonical_when_no_data_dir(tmp_path):
+    """No data/ at all → canonical path (init_db will mkdir + create)."""
+    empty = tmp_path / "elsewhere"
+    empty.mkdir()
+    # Point DB_DIR at a dir with no .db files.
+    chosen = database._resolve_db_path.__wrapped__ if hasattr(
+        database._resolve_db_path, "__wrapped__") else None
+    # Direct call with patched DB_DIR.
+    orig = database.DB_DIR
+    database.DB_DIR = empty
+    try:
+        result = database._resolve_db_path()
+    finally:
+        database.DB_DIR = orig
+    assert result.name == "schedule.db"
+
+
+def test_resolver_env_override_wins(tmp_path, monkeypatch):
+    """UKRDUTZ_DB_PATH env var is the ops escape hatch — always wins."""
+    _make_seeded_db(tmp_path / "hedule.db", lessons=99)
+    monkeypatch.setenv("UKRDUTZ_DB_PATH", str(tmp_path / "custom.db"))
+    orig = database.DB_DIR
+    database.DB_DIR = tmp_path
+    try:
+        assert database._resolve_db_path() == tmp_path / "custom.db"
+    finally:
+        database.DB_DIR = orig
+        monkeypatch.delenv("UKRDUTZ_DB_PATH", raising=False)
+
+
+def test_db_has_lessons_detects_seed(tmp_path):
+    """_db_has_lessons is the seed detector: True for real data, False otherwise."""
+    seeded = tmp_path / "seeded.db"
+    _make_seeded_db(seeded, lessons=1)
+    empty = tmp_path / "empty.db"
+    _make_empty_db(empty)
+    assert database._db_has_lessons(seeded) is True
+    assert database._db_has_lessons(empty) is False
+    assert database._db_has_lessons(tmp_path / "nonexistent.db") is False
+
+
+def test_apply_resolved_db_path_pins_module_global(tmp_path, monkeypatch):
+    """_apply_resolved_db_path updates the module-level DB_PATH."""
+    _make_seeded_db(tmp_path / "hedule.db", lessons=5)
+    monkeypatch.setattr(database, "DB_DIR", tmp_path)
+    # _apply_resolved_db_path writes the module global DB_PATH; patch it under
+    # monkeypatch too so the change is auto-reverted after the test and doesn't
+    # leak into test_main (which would then init_db against a partial-schema
+    # scratch DB and fail with "no such column: date").
+    monkeypatch.setattr(database, "DB_PATH", database.DB_PATH)
+    database._apply_resolved_db_path()
+    assert database.DB_PATH.name == "hedule.db"
