@@ -30,7 +30,184 @@ TEACHER_HTML = r'''<!doctype html><html lang="uk"><head><meta charset="utf-8"><m
 ADMIN_HTML = r'''<!doctype html><html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow,noarchive"><meta name="referrer" content="same-origin"><meta name="theme-color" content="#10233f"><title>UkrDUZT — адміністративна панель</title><style>
 :root{--navy:#10233f;--blue:#2864dc;--ink:#17263b;--muted:#718096;--line:#e4eaf2;--bg:#f3f6fb}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Inter,system-ui,sans-serif}.top{background:linear-gradient(110deg,#10233f,#1b456f);color:white;padding:17px max(20px,calc((100% - 1120px)/2));display:flex;justify-content:space-between;align-items:center}.top b{font-size:17px}.wrap{max-width:1120px;margin:30px auto;padding:0 20px}.muted{color:var(--muted)}.card{background:#fff;border:1px solid var(--line);border-radius:15px;padding:21px;margin-bottom:16px;box-shadow:0 10px 30px #17385b08}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:13px}.metric{font-size:27px;font-weight:850;margin-top:5px}.row{display:flex;gap:9px;align-items:center;flex-wrap:wrap}input{border:1px solid #d5deea;border-radius:10px;padding:11px;font:inherit;min-width:180px}button{border:0;background:var(--blue);color:#fff;border-radius:10px;padding:11px 15px;font-weight:750;cursor:pointer}button.secondary{background:#eaf0f8;color:#294466}button.danger{background:#b42318}.hidden{display:none}#login{max-width:420px;margin:11vh auto}.status{padding:11px 13px;border-radius:10px;background:#edf5ff;color:#24528c;margin:12px 0}.uploads{width:100%;border-collapse:collapse}.uploads td,.uploads th{text-align:left;padding:10px;border-bottom:1px solid #edf0f5}.code{background:#101f33;color:#d9e9ff;border-radius:10px;padding:14px;overflow-wrap:anywhere;font:12px/1.6 ui-monospace,monospace}.small{font-size:12px}@media(max-width:720px){.grid{grid-template-columns:1fr}.wrap{margin-top:20px}.card{padding:16px}.row input[type=file]{max-width:100%}}
 </style></head><body><div class="top"><b>UkrDUZT <span style="color:#9fc1ff">Administration</span></b><div><a href="/" style="color:#dce9ff;margin-right:14px">На сайт</a><button id="logout" class="secondary hidden" onclick="logout()">Вийти</button></div></div><div class="wrap"><section id="login" class="card"><h2>Вхід адміністратора</h2><p class="muted">Захищений доступ до керування розкладом і сервісом.</p><form onsubmit="login(event)"><p><input id="user" autocomplete="username" placeholder="Логін" required style="width:100%"></p><p><input id="pass" type="password" autocomplete="current-password" placeholder="Пароль" required style="width:100%"></p><button style="width:100%">Увійти</button></form><div id="loginmsg" class="muted small"></div></section><section id="dashboard" class="hidden"><h1>Огляд системи</h1><p class="muted">Моніторинг, синхронізація та керування ручними оновленнями розкладу.</p><div class="grid"><div class="card"><div class="muted">Стан сервісу</div><div class="metric" id="svc">—</div></div><div class="card"><div class="muted">Навчальних груп</div><div class="metric" id="groups">—</div></div><div class="card"><div class="muted">Синхронізація</div><div class="metric" id="sync">—</div></div></div><div class="card"><h2>Синхронізація даних</h2><div class="row"><button onclick="syncNow(false)">Звичайна синхронізація</button><button class="secondary" onclick="syncNow(true)">Повне оновлення</button><button class="secondary" onclick="refresh()">Оновити стан</button></div><div id="notice" class="status">Готово до роботи.</div><p class="muted small" id="last"></p></div><div class="card"><h2>Push-сповіщення</h2><p class="muted">Підписки студентів на автоматичні повідомлення про зміни розкладу.</p><div class="metric" id="pushCount">—</div><div class="muted small" id="pushConfig">Перевірка конфігурації…</div><h3 style="margin:16px 0 8px">Останні виявлені зміни</h3><div id="changeEvents" class="muted small">Завантаження…</div></div><div class="card"><h2>Пропозиції Zoom від студентів</h2><p class="muted">Перевір посилання та затверди його для групи або відхили.</p><div id="zoomPending" class="muted small">Завантаження…</div></div><div class="card"><h2>Імпорт розкладу куратора</h2><p class="muted">PDF-файл буде перевірено та розібрано. Перед імпортом переконайся, що це правильний семестр і група.</p><form onsubmit="upload(event)" class="row"><input type="file" id="pdf" accept="application/pdf" required><input id="note" placeholder="Примітка до файлу"><button>Завантажити PDF</button></form></div><div class="card"><h2>Завантажені файли</h2><div id="files" class="muted">Завантаження…</div></div><div class="card"><h2>Підтримка Render через cron-job.org</h2><p class="muted">Cron може надсилати регулярний запит до сервісу, але не гарантує постійної роботи Render Free. Для гарантованої роботи без засинання потрібен платний план Render.</p><div class="code" id="cronurl"></div><div class="row" style="margin-top:12px"><input id="cronkey" type="password" placeholder="API key cron-job.org" autocomplete="off"><button onclick="createCron()">Створити задачу</button></div><div id="cronmsg" class="muted small" style="margin-top:8px"></div><p class="muted small">Задача використовує секретний заголовок X-Cron-Secret. Перевір актуальні ліміти свого тарифу cron-job.org.</p><button class="secondary" onclick="copyCron()">Копіювати URL</button></div><div class="card"><h2>Діагностика</h2><div class="row"><a href="/health" target="_blank" rel="noopener">Health</a><a href="/api/v1/stats" target="_blank" rel="noopener">Якість даних</a><a href="/docs" target="_blank" rel="noopener">API документація</a></div></div></section></div><script>
-async function api(url,opts={}){let r=await fetch(url,{credentials:'same-origin',...opts});if(r.status===401){showLogin();throw Error('Сесія завершилася. Увійди знову.')}let d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.detail||'Помилка запиту');return d}let loginSection=document.getElementById('login'),dashboard=document.getElementById('dashboard'),logoutBtn=document.getElementById('logout');function showLogin(){loginSection.classList.remove('hidden');dashboard.classList.add('hidden');logoutBtn.classList.add('hidden')}function showDash(){loginSection.classList.add('hidden');dashboard.classList.remove('hidden');logoutBtn.classList.remove('hidden');document.getElementById('cronurl').textContent=location.origin+'/api/v1/cron/ping'}async function login(e){e.preventDefault();let r=await fetch('/admin/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:document.getElementById('user').value,password:document.getElementById('pass').value})});let d=await r.json();if(!r.ok){document.getElementById('loginmsg').textContent=d.detail||'Невірні дані';return}showDash();refresh()}async function logout(){await fetch('/admin/logout',{method:'POST'});showLogin()}async function refresh(){refreshZoomProposals();try{let [h,u,g,p]=await Promise.all([fetch('/health').then(r=>r.json()),api('/admin/api/uploads'),fetch('/api/v1/groups').then(r=>r.json()),api('/admin/api/push/stats')]);pushCount.textContent=p.subscriptions;pushConfig.textContent=p.configured?'VAPID налаштовано — push активний':'Потрібно додати VAPID ключі в Render Environment';changeEvents.innerHTML=(p.recent_changes||[]).length?p.recent_changes.map(x=>'<div style="padding:8px 0;border-bottom:1px solid #edf0f5"><b>'+esc(x.group_name)+'</b> · '+esc(x.date)+' · пара '+esc(x.lesson_number)+' · '+({added:'додано',updated:'змінено',removed:'скасовано'}[x.action]||esc(x.action))+'<div>'+esc(x.after?.subject||x.before?.subject||'')+'</div><small>'+esc(x.created_at)+'</small></div>').join(''):'Змін ще не зафіксовано.';svc.textContent=h.status==='ok'?'Online':'Проблема';groups.textContent=(g.groups||[]).length;sync.textContent=h.sync_in_progress?'В процесі':'Очікує';last.textContent='Остання помилка: '+(h.last_error||'немає')+' · Результат: '+JSON.stringify(h.last_stats||{});files.innerHTML=(u.uploads||[]).length?'<table class="uploads"><tr><th>Файл</th><th>Примітка</th><th></th></tr>'+u.uploads.map(x=>'<tr><td>'+esc(x.original_name||('ID '+x.id))+'</td><td>'+esc(x.note||'—')+'</td><td><button class="danger" onclick="delFile('+(x.id||x.manual_id)+')">Видалити</button></td></tr>').join('')+'</table>':'Ручних файлів поки немає.'}catch(e){notice(e.message)}}async function refreshZoomProposals(){try{let d=await api('/admin/api/zoom/proposals?status=pending');zoomPending.innerHTML=(d.proposals||[]).length?d.proposals.map(x=>'<div style="padding:10px 0;border-bottom:1px solid #edf0f5"><b>'+esc(x.group_name)+'</b> · '+esc(x.date)+' · пара '+esc(x.lesson_number)+'<div><a href="'+esc(x.meeting_url)+'" target="_blank" rel="noopener">Перевірити Zoom ↗</a></div><div>ID: '+esc(x.meeting_code||'—')+' · код: '+esc(x.meeting_password||'—')+'</div><div>'+esc(x.note||'')+'</div><button onclick="reviewZoom('+x.id+',\'approved\')">Затвердити</button> <button class="secondary" onclick="reviewZoom('+x.id+',\'rejected\')">Відхилити</button></div>').join(''):'Очікуваних пропозицій немає.'}catch(e){zoomPending.textContent=e.message}}async function reviewZoom(id,decision){try{await api('/admin/api/zoom/proposals/'+id+'/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({decision})});refreshZoomProposals()}catch(e){notice(e.message)}}function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}function notice(s){document.getElementById('notice').textContent=s}async function syncNow(force){try{notice('Запускаємо синхронізацію…');let d=await api('/admin/api/sync?force='+force,{method:'POST'});if(d.status==='already_running'){notice('Синхронізація вже виконується. Стежимо за завершенням…')}else{notice('Синхронізацію запущено. Завантажуємо й аналізуємо розклад…')}await pollSync()}catch(e){notice('Не вдалося запустити синхронізацію: '+e.message)}}async function pollSync(){for(let i=0;i<180;i++){await new Promise(resolve=>setTimeout(resolve,2000));try{let h=await fetch('/health',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error('HTTP '+r.status);return r.json()});sync.textContent=h.sync_in_progress?'В процесі':'Завершено';if(!h.sync_in_progress){let s=h.last_stats||{};let summary='Завершено. Файлів знайдено: '+(s.found_files??'—')+'; оновлено: '+(s.updated_files??'—')+'; помилок: '+(s.failed_files??'—')+'; занять: '+(s.parsed_lessons??'—')+'.';notice(h.last_error?'Синхронізація завершилась із помилкою: '+h.last_error:summary);await refresh();return}}catch(e){notice('Очікуємо відповідь сервера: '+e.message)}}notice('Синхронізація триває довше 6 хвилин. Перевір журнал Render; процес не скасовували.');await refresh()}async function upload(e){e.preventDefault();let f=document.getElementById('pdf').files[0];if(!f)return;if(f.size>20*1024*1024){notice('Максимальний розмір PDF — 20 МБ');return}let fd=new FormData();fd.append('file',f);fd.append('note',document.getElementById('note').value);try{notice('Завантаження та аналіз PDF…');let d=await api('/admin/api/upload',{method:'POST',body:fd});notice('Готово. Додано занять: '+d.lessons_added);refresh()}catch(e){notice(e.message)}}async function delFile(id){if(!confirm('Видалити файл і пов’язані з ним записи?'))return;try{await api('/admin/api/uploads/'+id,{method:'DELETE'});notice('Файл видалено');refresh()}catch(e){notice(e.message)}}async function createCron(){let key=document.getElementById('cronkey').value.trim();if(!key){document.getElementById('cronmsg').textContent='Встав API key з налаштувань cron-job.org.';return}try{let d=await api('/admin/api/cron/create',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({api_key:key})});document.getElementById('cronmsg').textContent='Запит виконано. Ідентифікатор: '+(d.jobId||d.job_id||'створено')+'. API key не зберігається на сервері.';document.getElementById('cronkey').value=''}catch(e){document.getElementById('cronmsg').textContent=e.message}}function copyCron(){navigator.clipboard.writeText(document.getElementById('cronurl').textContent)}fetch('/admin/api/session').then(r=>{if(r.ok){showDash();refresh()}else showLogin()});
+const byId = id => document.getElementById(id);
+const loginSection = byId('login');
+const dashboard = byId('dashboard');
+const logoutBtn = byId('logout');
+const state = { refreshing: false, syncing: false };
+
+function showLogin() {
+  loginSection.classList.remove('hidden');
+  dashboard.classList.add('hidden');
+  logoutBtn.classList.add('hidden');
+}
+function showDash() {
+  loginSection.classList.add('hidden');
+  dashboard.classList.remove('hidden');
+  logoutBtn.classList.remove('hidden');
+  byId('cronurl').textContent = location.origin + '/api/v1/cron/ping';
+}
+function notice(message) { byId('notice').textContent = message; }
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+async function requestJson(url, options = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const response = await fetch(url, {
+      credentials: 'same-origin', cache: 'no-store', ...options,
+      signal: options.signal || controller.signal,
+      headers: { 'Accept': 'application/json', ...(options.headers || {}) }
+    });
+    const raw = await response.text();
+    let data = {};
+    try { data = raw ? JSON.parse(raw) : {}; }
+    catch (_) { throw new Error(`Сервер повернув не JSON (HTTP ${response.status})`); }
+    if (response.status === 401) {
+      showLogin();
+      throw new Error('Сесія завершилася. Увійди знову.');
+    }
+    if (!response.ok) throw new Error(data.detail || data.message || `HTTP ${response.status}`);
+    return data;
+  } catch (error) {
+    if (error.name === 'AbortError') throw new Error('Час очікування відповіді сервера вичерпано');
+    if (error instanceof TypeError) throw new Error('Не вдалося зв’язатися з сервером. Перевір інтернет або доступність API.');
+    throw error;
+  } finally { clearTimeout(timer); }
+}
+async function api(url, options = {}) { return requestJson(url, options); }
+async function login(event) {
+  event.preventDefault();
+  byId('loginmsg').textContent = 'Перевіряємо доступ…';
+  try {
+    await requestJson('/admin/login', { method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({username:byId('user').value, password:byId('pass').value}) });
+    byId('pass').value = '';
+    showDash();
+    await refresh();
+  } catch (error) { byId('loginmsg').textContent = error.message; }
+}
+async function logout() {
+  try { await api('/admin/logout', {method:'POST'}); } catch (_) {}
+  showLogin();
+}
+function setModuleError(id, error) { byId(id).textContent = 'Не вдалося завантажити: ' + error.message; }
+async function loadHealth() {
+  const h = await api('/health');
+  byId('svc').textContent = h.status === 'ok' ? 'Online' : 'Проблема';
+  byId('sync').textContent = h.sync_in_progress ? 'В процесі' : (h.initial_sync_done ? 'Готова' : 'Очікує');
+  const s = h.last_stats || {};
+  byId('last').textContent = `Остання помилка: ${h.last_error || 'немає'} · Файлів: ${s.found_files ?? '—'} · оновлено: ${s.updated_files ?? '—'} · помилок: ${s.failed_files ?? '—'} · занять: ${s.parsed_lessons ?? '—'}`;
+}
+async function loadGroups() {
+  const g = await api('/api/v1/groups');
+  byId('groups').textContent = Array.isArray(g.groups) ? g.groups.length : '0';
+}
+async function loadUploads() {
+  const u = await api('/admin/api/uploads');
+  const rows = Array.isArray(u.uploads) ? u.uploads : [];
+  byId('files').innerHTML = rows.length
+    ? '<table class="uploads"><tr><th>Файл</th><th>Примітка</th><th></th></tr>' + rows.map(x => `<tr><td>${esc(x.original_name || ('ID '+x.id))}</td><td>${esc(x.note || '—')}</td><td><button class="danger" onclick="delFile(${Number(x.id || x.manual_id)})">Видалити</button></td></tr>`).join('') + '</table>'
+    : 'Ручних файлів поки немає.';
+}
+async function loadPush() {
+  const p = await api('/admin/api/push/stats');
+  byId('pushCount').textContent = p.subscriptions ?? 0;
+  byId('pushConfig').textContent = p.configured ? 'VAPID налаштовано — push активний' : 'Потрібно додати VAPID ключі в Render Environment';
+  const events = Array.isArray(p.recent_changes) ? p.recent_changes : [];
+  byId('changeEvents').innerHTML = events.length ? events.map(x => `<div style="padding:8px 0;border-bottom:1px solid #edf0f5"><b>${esc(x.group_name)}</b> · ${esc(x.date)} · пара ${esc(x.lesson_number)} · ${esc(({added:'додано',updated:'змінено',removed:'скасовано'})[x.action] || x.action)}<div>${esc(x.after?.subject || x.before?.subject || '')}</div><small>${esc(x.created_at)}</small></div>`).join('') : 'Змін ще не зафіксовано.';
+}
+async function refreshZoomProposals() {
+  try {
+    const d = await api('/admin/api/zoom/proposals?status=pending');
+    const rows = Array.isArray(d.proposals) ? d.proposals : [];
+    byId('zoomPending').innerHTML = rows.length ? rows.map(x => `<div style="padding:10px 0;border-bottom:1px solid #edf0f5"><b>${esc(x.group_name)}</b> · ${esc(x.date)} · пара ${esc(x.lesson_number)}<div><a href="${esc(x.meeting_url)}" target="_blank" rel="noopener">Перевірити Zoom ↗</a></div><div>ID: ${esc(x.meeting_code || '—')} · код: ${esc(x.meeting_password || '—')}</div><div>${esc(x.note || '')}</div><button onclick="reviewZoom(${Number(x.id)},'approved')">Затвердити</button> <button class="secondary" onclick="reviewZoom(${Number(x.id)},'rejected')">Відхилити</button></div>`).join('') : 'Очікуваних пропозицій немає.';
+  } catch (error) { setModuleError('zoomPending', error); }
+}
+async function refresh() {
+  if (state.refreshing) return;
+  state.refreshing = true;
+  notice('Оновлюємо дані незалежно для кожного розділу…');
+  const tasks = [
+    ['Стан сервісу', loadHealth, 'svc'],
+    ['Навчальні групи', loadGroups, 'groups'],
+    ['Ручні файли', loadUploads, 'files'],
+    ['Push', loadPush, 'pushConfig']
+  ];
+  const results = await Promise.allSettled(tasks.map(t => t[1]()));
+  const errors = [];
+  results.forEach((result, index) => {
+    if (result.status === 'rejected') {
+      const [name, , id] = tasks[index];
+      setModuleError(id, result.reason instanceof Error ? result.reason : new Error(String(result.reason)));
+      errors.push(name + ': ' + (result.reason?.message || 'помилка'));
+    }
+  });
+  await refreshZoomProposals();
+  notice(errors.length ? 'Оновлення завершено частково. ' + errors.join(' · ') : 'Усі розділи успішно оновлено.');
+  state.refreshing = false;
+}
+async function reviewZoom(id, decision) {
+  try { await api('/admin/api/zoom/proposals/' + id + '/review', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({decision})}); await refreshZoomProposals(); }
+  catch (error) { notice(error.message); }
+}
+async function syncNow(force) {
+  if (state.syncing) return;
+  state.syncing = true;
+  try {
+    notice('Запускаємо синхронізацію…');
+    const d = await api('/admin/api/sync?force=' + Boolean(force), {method:'POST'});
+    notice(d.status === 'already_running' ? 'Синхронізація вже виконується. Стежимо за завершенням…' : 'Синхронізацію запущено. Завантажуємо й аналізуємо розклад…');
+    await pollSync();
+  } catch (error) { notice('Не вдалося запустити синхронізацію: ' + error.message); }
+  finally { state.syncing = false; }
+}
+async function pollSync() {
+  for (let i=0; i<180; i++) {
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    try {
+      const h = await api('/health');
+      byId('sync').textContent = h.sync_in_progress ? 'В процесі' : 'Завершено';
+      if (!h.sync_in_progress) {
+        const s = h.last_stats || {};
+        notice(h.last_error ? 'Синхронізація завершилася з помилкою: ' + h.last_error : `Готово. Файлів: ${s.found_files ?? '—'}; оновлено: ${s.updated_files ?? '—'}; помилок: ${s.failed_files ?? '—'}; занять: ${s.parsed_lessons ?? '—'}.`);
+        await refresh();
+        return;
+      }
+    } catch (error) { notice('Очікуємо відповідь сервера: ' + error.message); }
+  }
+  notice('Синхронізація триває понад 6 хвилин. Перевір Render Logs; процес не скасовано.');
+  await refresh();
+}
+async function upload(event) {
+  event.preventDefault();
+  const file = byId('pdf').files[0];
+  if (!file) return;
+  if (file.size > 20*1024*1024) { notice('Максимальний розмір PDF — 20 МБ'); return; }
+  const form = new FormData(); form.append('file', file); form.append('note', byId('note').value);
+  try { notice('Завантаження та аналіз PDF…'); const d = await api('/admin/api/upload', {method:'POST',body:form}); notice('Готово. Додано занять: ' + d.lessons_added); await refresh(); }
+  catch (error) { notice(error.message); }
+}
+async function delFile(id) {
+  if (!confirm('Видалити файл і пов’язані з ним записи?')) return;
+  try { await api('/admin/api/uploads/' + id, {method:'DELETE'}); notice('Файл видалено'); await refresh(); }
+  catch (error) { notice(error.message); }
+}
+async function createCron() {
+  const key = byId('cronkey').value.trim();
+  if (!key) { byId('cronmsg').textContent='Встав API key з налаштувань cron-job.org.'; return; }
+  try { const d=await api('/admin/api/cron/create',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({api_key:key})}); byId('cronmsg').textContent='Запит виконано. Ідентифікатор: '+(d.jobId||d.job_id||'створено')+'. API key не зберігається на сервері.'; byId('cronkey').value=''; }
+  catch (error) { byId('cronmsg').textContent=error.message; }
+}
+async function copyCron() {
+  try { await navigator.clipboard.writeText(byId('cronurl').textContent); byId('cronmsg').textContent='URL скопійовано.'; }
+  catch (_) { byId('cronmsg').textContent='Не вдалося скопіювати URL у цьому браузері.'; }
+}
+(async function initAdmin() {
+  try { await api('/admin/api/session'); showDash(); await refresh(); }
+  catch (error) { if (!dashboard.classList.contains('hidden')) notice(error.message); showLogin(); }
+})();
 </script></body></html>'''
 
 MANIFEST = {"name": "UkrDUZT Schedule", "short_name": "UkrDUZT", "description": "Розклад занять студентів UkrDUZT", "start_url": "/", "scope": "/", "display": "standalone", "background_color": "#f4f7fb", "theme_color": "#10233f", "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"}, {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}, {"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}]}
