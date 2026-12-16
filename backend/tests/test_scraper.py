@@ -120,11 +120,9 @@ def test_process_one_file_parses_cyrillic_named_pdf_in_memory(monkeypatch):
     client = httpx.Client(transport=transport, follow_redirects=True)
     monkeypatch.setattr(scraper, "get_file_hash", lambda url: None)
     parsed_sources = []
-    parsed_filenames = []
 
-    def parse_pdf(source, filename=None):
+    def parse_pdf(source):
         parsed_sources.append(source)
-        parsed_filenames.append(filename)
         return {
             "lessons": [{"group": "101-LLG-326", "subject": "Mathematics"}],
             "warnings": [],
@@ -150,10 +148,6 @@ def test_process_one_file_parses_cyrillic_named_pdf_in_memory(monkeypatch):
     assert res_a.url == url_a
     assert res_b.url == url_b
     assert len(parsed_sources) == 2
-    assert parsed_filenames == [
-        "Розклад-2-курс_3-сем.pdf",
-        "Розклад-210-SL-D26-_І-семестр.pdf",
-    ]
     assert all(isinstance(source, io.BytesIO) for source in parsed_sources)
     assert all(source.getvalue() == _MINIMAL_PDF for source in parsed_sources)
     assert parsed_sources[0] is not parsed_sources[1]

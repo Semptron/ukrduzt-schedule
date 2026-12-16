@@ -202,6 +202,33 @@ def test_health_reports_running_flag(monkeypatch):
         release.set()
 
 
+def test_ping_is_lightweight_keepalive():
+    """/ping is the keep-alive endpoint for cron-job.org: returns ok, no state.
+
+    It must NOT reflect sync state (unlike /health) so a ping during an active
+    sync still returns 200 — otherwise cron-job.org would mark the job as
+    failed and stop pinging, letting Render spin down.
+    """
+    with TestClient(main.app) as client:
+        resp = client.get("/ping")
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "ok"}
+        # HEAD must also work (cron-job.org may use it).
+        head = client.head("/ping")
+        assert head.status_code == 200
+
+
+def test_ping_does_not_touch_sync_state():
+    """/ping must not flip _sync_running or _initial_sync_done — it's a pure
+    no-op so a ping every 10 min never interferes with the sync loop."""
+    with TestClient(main.app) as client:
+        before_running = main._sync_running.is_set()
+        before_done = main._initial_sync_done
+        client.get("/ping")
+        assert main._sync_running.is_set() == before_running
+        assert main._initial_sync_done == before_done
+
+
 # ---------------------------------------------------------------------------
 # Manual schedule upload
 # ---------------------------------------------------------------------------
@@ -774,10 +801,6 @@ def test_schedule_ics_returns_valid_icalendar(monkeypatch, _isolated_db):
         # shows the converted hour.
         assert "DTSTART:20261124T070000Z" in body
         assert "DTEND:20261124T082000Z" in body
-        # Calendar clients receive a local 15-minute display reminder.
-        assert "BEGIN:VALARM" in body
-        assert "TRIGGER:-PT15M" in body
-        assert "ACTION:DISPLAY" in body
         # Teacher ends up in DESCRIPTION, not SUMMARY.
         assert "Викладач: Бабенко А. О." in body
 

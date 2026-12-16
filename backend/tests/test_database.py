@@ -91,7 +91,9 @@ def test_init_db_sets_user_version_to_current(monkeypatch):
     _fresh_db(monkeypatch)
     with database.get_connection() as conn:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-    assert version == 2, f"expected v2 (latest), got {version}"
+    assert version == database.LATEST_SCHEMA_VERSION, (
+        f"expected v{database.LATEST_SCHEMA_VERSION} (latest), got {version}"
+    )
 
 
 def test_migrate_adds_columns_to_legacy_db(monkeypatch):
@@ -135,7 +137,7 @@ def test_migrate_adds_columns_to_legacy_db(monkeypatch):
         assert "source_type" in cols
         assert "source_name" in cols
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        assert version == 2
+        assert version == database.LATEST_SCHEMA_VERSION
         # The row we inserted before migration must survive.
         row = conn.execute(
             "SELECT subject, source_type FROM lessons WHERE group_name=?",
@@ -153,7 +155,7 @@ def test_migrate_is_idempotent(monkeypatch):
     database.init_db()  # third call
     with database.get_connection() as conn:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-    assert version == 2
+    assert version == database.LATEST_SCHEMA_VERSION
 
 
 def test_delete_manual_file_logs_real_lesson_count(monkeypatch):
