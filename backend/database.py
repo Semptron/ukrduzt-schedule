@@ -1,10 +1,14 @@
 import sqlite3
-import json
 from pathlib import Path
 from parser import normalize_teacher_name
 from quality import is_valid_group, is_valid_teacher, sanitize_lesson
 
 DB_PATH = Path("data/schedule.db")
+
+# The latest schema version after all migrations in _migrate() have run.
+# Bump this when adding a new `if version < N` block to _migrate(). Tests
+# assert init_db() lands here so a forgotten bump is caught.
+LATEST_SCHEMA_VERSION = 3
 
 # Source-type constants. A lesson row carries one of these so query_lessons
 # can prefer a manually-uploaded curator's file over the portal for the same
@@ -132,45 +136,6 @@ def _create_schema(conn: sqlite3.Connection) -> None:
         """
     )
     conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS schedule_change_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            group_name TEXT NOT NULL,
-            date TEXT NOT NULL,
-            lesson_number INTEGER NOT NULL,
-            action TEXT NOT NULL,
-            before_json TEXT,
-            after_json TEXT,
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        )
-        """
-    )
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_schedule_change_events_group ON schedule_change_events(group_name, id DESC)")
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS push_subscriptions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            endpoint TEXT NOT NULL UNIQUE,
-            subscription_json TEXT NOT NULL,
-            group_name TEXT NOT NULL,
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        )
-        """
-    )
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_push_subscriptions_group ON push_subscriptions(group_name)")
-    conn.execute(
-        """CREATE TABLE IF NOT EXISTS zoom_proposals (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            group_name TEXT NOT NULL, date TEXT NOT NULL, lesson_number INTEGER NOT NULL,
-            meeting_url TEXT NOT NULL, meeting_code TEXT, meeting_password TEXT,
-            note TEXT, status TEXT NOT NULL DEFAULT 'pending',
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            reviewed_at TEXT, reviewed_by TEXT
-        )"""
-    )
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_zoom_proposals_status ON zoom_proposals(status, id DESC)")
-    conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_lessons_group_date ON lessons(group_name, date)"
     )
     conn.execute(
@@ -178,6 +143,62 @@ def _create_schema(conn: sqlite3.Connection) -> None:
     )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_lessons_teacher_date ON lessons(teacher, date)"
+    )
+
+    # --- usage analytics -------------------------------------------------
+    # Raw per-request log of schedule lookups. One row per /api/v1/schedule,
+    # /api/v1/widget/{group}, /api/v1/schedule.ics hit. Rolled up nightly into
+    # daily_group_stats so the raw table stays bounded (the nightly job prunes
+    # rows older than 30 days; daily_group_stats keeps the long-term history).
+    #
+    # device_id is a UUID v4 the Flutter app generates once and stores in
+    # SharedPreferences — the ONLY reliable way to count students behind NAT /
+    # CGNAT (a dorm's 200 phones share one public IP). When no X-Device-Id
+    # header is present we fall back to a sha256 of (User-Agent + IP) so legacy
+    # clients still contribute, but that fallback over-merges dorm traffic, so
+    # it's labelled "approx" in the UI.
+    # ip_hash is sha256(ip + per-deploy salt) — never the raw IP. Used only for
+    # coarse geo / abuse signal, not for student counting.
+    # group_name is NULL for non-group-scoped hits (e.g. /api/v1/stats).
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS api_usage (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            device_id TEXT NOT NULL,
+            ip_hash TEXT,
+            endpoint TEXT NOT NULL,
+            group_name TEXT,
+            status INTEGER NOT NULL DEFAULT 200
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_api_usage_ts ON api_usage(ts)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_api_usage_device ON api_usage(device_id, ts)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_api_usage_group ON api_usage(group_name, ts)"
+    )
+    # Pre-aggregated daily rollup, one row per (date, group, endpoint-kind).
+    # unique_devices = COUNT(DISTINCT device_id) for that day/group. Built by
+    # the nightly rollup job; the admin "Студенти" tab reads this, not the raw
+    # log, so a 12-month history costs a few KB instead of MB.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS daily_group_stats (
+            date TEXT NOT NULL,
+            group_name TEXT NOT NULL,
+            unique_devices INTEGER NOT NULL DEFAULT 0,
+            total_requests INTEGER NOT NULL DEFAULT 0,
+            app_requests INTEGER NOT NULL DEFAULT 0,
+            widget_requests INTEGER NOT NULL DEFAULT 0,
+            ical_requests INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (date, group_name)
+        )
+        """
     )
 
 
@@ -230,6 +251,52 @@ def _migrate(conn: sqlite3.Connection) -> None:
         )
         conn.execute("PRAGMA user_version = 2")
         version = 2
+
+    if version < 3:
+        # Usage analytics: raw per-request log + nightly daily rollup. The
+        # CREATE TABLE IF NOT EXISTS in _create_schema handles fresh DBs; this
+        # block brings legacy (pre-analytics) DBs up to the same schema. See
+        # _create_schema for the column rationale (device_id vs ip_hash).
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS api_usage (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                device_id TEXT NOT NULL,
+                ip_hash TEXT,
+                endpoint TEXT NOT NULL,
+                group_name TEXT,
+                status INTEGER NOT NULL DEFAULT 200
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_api_usage_ts ON api_usage(ts)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_api_usage_device "
+            "ON api_usage(device_id, ts)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_api_usage_group "
+            "ON api_usage(group_name, ts)"
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS daily_group_stats (
+                date TEXT NOT NULL,
+                group_name TEXT NOT NULL,
+                unique_devices INTEGER NOT NULL DEFAULT 0,
+                total_requests INTEGER NOT NULL DEFAULT 0,
+                app_requests INTEGER NOT NULL DEFAULT 0,
+                widget_requests INTEGER NOT NULL DEFAULT 0,
+                ical_requests INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (date, group_name)
+            )
+            """
+        )
+        conn.execute("PRAGMA user_version = 3")
+        version = 3
 
 
 def init_db() -> None:
@@ -568,10 +635,15 @@ def query_lessons(
 
     with get_connection() as conn:
         rows = conn.execute(sql, params).fetchall()
-        # Deduplicate the complete candidate set BEFORE teacher filtering.
-        # Otherwise a portal row can leak through when a manual override
-        # changes the teacher name and the old teacher is searched.
-        matched_rows: list[sqlite3.Row] = list(rows)
+        matched_rows: list[sqlite3.Row] = []
+        for r in rows:
+            if teacher_key:
+                row_teacher = r["teacher"]
+                if not row_teacher:
+                    continue
+                if teacher_key not in _normalize_search_key(row_teacher):
+                    continue
+            matched_rows.append(r)
 
         # Manual overrides portal: if a (date, group, lesson_number) exists in
         # both source types, keep only the manual row. This implements the
@@ -602,13 +674,6 @@ def query_lessons(
                     continue  # portal row shadowed by a manual one
                 deduped_rows.append(r)
 
-        if teacher_key:
-            deduped_rows = [
-                r for r in deduped_rows
-                if r["teacher"]
-                and teacher_key in _normalize_search_key(r["teacher"])
-            ]
-
         deduped_rows.sort(
             key=lambda r: (
                 _date_sort_key(r["date"]),
@@ -621,6 +686,11 @@ def query_lessons(
         for r in deduped_rows:
             item = sanitize_lesson(
                 {
+                    # The row id is surfaced so the admin panel can delete a
+                    # specific pair (DELETE /api/v1/admin/secure/lessons/{id}).
+                    # Public API clients ignore it; sanitize_lesson keeps unknown
+                    # keys (it does `out = dict(item)`), so it flows through.
+                    "id": r["id"],
                     "date": r["date"],
                     "group": r["group_name"],
                     "lesson_number": r["lesson_number"],
@@ -661,99 +731,3 @@ def get_recent_changes(limit: int = 20) -> list[dict]:
             (limit,),
         ).fetchall()
         return [dict(r) for r in rows]
-
-
-def save_push_subscription(endpoint: str, subscription_json: str, group_name: str) -> None:
-    with get_connection() as conn:
-        conn.execute(
-            """INSERT INTO push_subscriptions(endpoint, subscription_json, group_name)
-               VALUES (?, ?, ?)
-               ON CONFLICT(endpoint) DO UPDATE SET
-                 subscription_json=excluded.subscription_json,
-                 group_name=excluded.group_name, updated_at=CURRENT_TIMESTAMP""",
-            (endpoint, subscription_json, group_name),
-        )
-        conn.commit()
-
-def delete_push_subscription(endpoint: str) -> bool:
-    with get_connection() as conn:
-        cur = conn.execute("DELETE FROM push_subscriptions WHERE endpoint = ?", (endpoint,))
-        conn.commit()
-        return cur.rowcount > 0
-
-def get_push_subscriptions(group_name: str | None = None) -> list[dict]:
-    with get_connection() as conn:
-        if group_name is None:
-            rows = conn.execute("SELECT * FROM push_subscriptions ORDER BY id").fetchall()
-        else:
-            rows = conn.execute("SELECT * FROM push_subscriptions WHERE LOWER(group_name)=LOWER(?) ORDER BY id", (group_name,)).fetchall()
-        return [dict(row) for row in rows]
-
-def count_push_subscriptions() -> int:
-    with get_connection() as conn:
-        return int(conn.execute("SELECT COUNT(*) FROM push_subscriptions").fetchone()[0])
-
-
-def record_schedule_change_events(changes: list[dict]) -> int:
-    if not changes:
-        return 0
-    with get_connection() as conn:
-        conn.executemany(
-            """INSERT INTO schedule_change_events
-               (group_name, date, lesson_number, action, before_json, after_json)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            [
-                (item["group"], item["date"], int(item["lesson_number"]), item["action"],
-                 json.dumps(item.get("before"), ensure_ascii=False),
-                 json.dumps(item.get("after"), ensure_ascii=False))
-                for item in changes
-            ],
-        )
-        conn.commit()
-    return len(changes)
-
-def get_recent_schedule_change_events(limit: int = 30) -> list[dict]:
-    with get_connection() as conn:
-        rows = conn.execute(
-            """SELECT id, group_name, date, lesson_number, action, before_json, after_json, created_at
-               FROM schedule_change_events ORDER BY id DESC LIMIT ?""",
-            (limit,),
-        ).fetchall()
-    result = []
-    for row in rows:
-        item = dict(row)
-        item["before"] = json.loads(item.pop("before_json")) if item.get("before_json") else None
-        item["after"] = json.loads(item.pop("after_json")) if item.get("after_json") else None
-        result.append(item)
-    return result
-
-
-def create_zoom_proposal(group_name: str, date: str, lesson_number: int, meeting_url: str, meeting_code: str | None = None, meeting_password: str | None = None, note: str | None = None) -> int:
-    with get_connection() as conn:
-        cur = conn.execute(
-            "INSERT INTO zoom_proposals(group_name,date,lesson_number,meeting_url,meeting_code,meeting_password,note) VALUES (?,?,?,?,?,?,?)",
-            (group_name, date, lesson_number, meeting_url, meeting_code, meeting_password, note),
-        )
-        conn.commit()
-        return int(cur.lastrowid)
-
-def list_zoom_proposals(status: str | None = None, group_name: str | None = None, limit: int = 100) -> list[dict]:
-    sql = "SELECT id,group_name,date,lesson_number,meeting_url,meeting_code,meeting_password,note,status,created_at,reviewed_at,reviewed_by FROM zoom_proposals WHERE 1=1"
-    args: list = []
-    if status:
-        sql += " AND status=?"; args.append(status)
-    if group_name:
-        sql += " AND LOWER(group_name)=LOWER(?)"; args.append(group_name)
-    sql += " ORDER BY id DESC LIMIT ?"; args.append(max(1,min(int(limit),200)))
-    with get_connection() as conn:
-        return [dict(r) for r in conn.execute(sql,args).fetchall()]
-
-def review_zoom_proposal(proposal_id: int, status: str, reviewer: str) -> bool:
-    if status not in {"approved", "rejected"}: return False
-    with get_connection() as conn:
-        cur=conn.execute("UPDATE zoom_proposals SET status=?, reviewed_at=CURRENT_TIMESTAMP, reviewed_by=? WHERE id=? AND status='pending'",(status,reviewer,proposal_id))
-        conn.commit(); return cur.rowcount == 1
-
-def delete_zoom_proposal(proposal_id: int) -> bool:
-    with get_connection() as conn:
-        cur=conn.execute("DELETE FROM zoom_proposals WHERE id=?",(proposal_id,)); conn.commit(); return cur.rowcount == 1

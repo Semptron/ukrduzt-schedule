@@ -13,7 +13,6 @@ file object (``BytesIO``). When given a file object the caller must pass a
 
 Public API:
   parse_schedule_pdf_detailed(source, filename=None) -> {lessons, warnings}
-  parse_schedule_pdf(source, filename=None) -> list[dict]
   BELLS, clean_cell, detect_lesson_number, parse_cell_to_lesson, ...
 """
 
@@ -888,5 +887,7 @@ def parse_schedule_pdf_detailed(source, filename: str | None = None) -> dict:
     }
 
 
-def parse_schedule_pdf(source, filename: str | None = None) -> list:
-    return parse_schedule_pdf_detailed(source, filename=filename)["lessons"]
+# NOTE: a thin `parse_schedule_pdf()` wrapper over `parse_schedule_pdf_detailed`
+# was removed — every caller (main.py, admin.py, scraper.py, tests) uses
+# `parse_schedule_pdf_detailed` directly and reads ["lessons"] itself. Keeping
+# the wrapper added a second public name for the same behaviour with no caller.
