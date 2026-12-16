@@ -213,21 +213,7 @@ class _MainShellState extends State<_MainShell> {
             label: 'Викладачі',
           ),
           NavigationDestination(
-            icon: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                Icon(Icons.upload_file_outlined),
-                Positioned(
-                  right: -6,
-                  top: -6,
-                  child: Icon(
-                    Icons.workspace_premium,
-                    size: 14,
-                    color: Color(0xFFD4AF37),
-                  ),
-                ),
-              ],
-            ),
+            icon: Icon(Icons.upload_file_outlined),
             selectedIcon: Icon(Icons.upload_file, color: Color(0xFFD4AF37)),
             label: 'Додати файл',
           ),

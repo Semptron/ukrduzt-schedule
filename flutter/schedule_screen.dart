@@ -30,6 +30,9 @@ const String kHomeworkPrefsKey = 'ukrduzt_lesson_homework_v1';
 const String kMaterialsPrefsKey = 'ukrduzt_subject_materials_v1';
 const String kSelectedGroupPrefsKey = 'ukrduzt_selected_group_v1';
 const String kGroupsCachePrefsKey = 'ukrduzt_groups_cache_v2';
+// Separate cache for the curator-only group list (source=manual) so flipping
+// Куратор↔Сайт doesn't briefly show the wrong list before the network returns.
+const String kGroupsCacheManualPrefsKey = 'ukrduzt_groups_cache_manual_v1';
 const String kScheduleSourcePrefsKey = 'ukrduzt_schedule_source_v1';
 const String kReminderLeadMinutesPrefsKey = 'ukrduzt_reminder_lead_min_v1';
 const String kSelectedDatePrefsKey = 'ukrduzt_selected_date_v1';
@@ -667,7 +670,12 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       } catch (_) {}
     }
 
-    final rawGroups = prefs.getString(kGroupsCachePrefsKey);
+    // Read the cache for the *current* source mode: Куратор has its own
+    // (curator-only) group list, Сайт/Усі share the full portal list.
+    final groupsCacheKey = _source == ScheduleSource.manual
+        ? kGroupsCacheManualPrefsKey
+        : kGroupsCachePrefsKey;
+    final rawGroups = prefs.getString(groupsCacheKey);
     if (rawGroups != null && rawGroups.isNotEmpty) {
       try {
         _groups = _sanitizeGroups(jsonDecode(rawGroups) as List<dynamic>);
@@ -1042,10 +1050,15 @@ class _ScheduleScreenState extends State<ScheduleScreen>
   }
 
   Future<List<String>> _fetchGroups(SharedPreferences prefs) async {
+    // In "Куратор" mode the picker must show ONLY groups that exist in a
+    // curator-uploaded file — otherwise a student flipping to Куратор sees
+    // the full portal list and picks a group with no curator data, getting
+    // an empty schedule. Portal/All modes keep the full list. The backend
+    // already supports ?source=manual (see list_groups); we just pass it.
+    final sourceParam = _source == ScheduleSource.manual ? 'manual' : 'all';
     try {
-      // Keep the group picker independent of the source filter for lessons.
       final uri = Uri.parse(
-        '${widget.apiBaseUrl}/api/v1/groups?source=all',
+        '${widget.apiBaseUrl}/api/v1/groups?source=$sourceParam',
       );
       final resp =
           await http.get(uri, headers: kHttpHeaders).timeout(kMetadataTimeout);
@@ -1053,6 +1066,8 @@ class _ScheduleScreenState extends State<ScheduleScreen>
 
       final data = jsonDecode(resp.body) as Map<String, dynamic>;
       final rawList = (data['groups'] as List<dynamic>? ?? []);
+      // Local-imported (on-device PDF) groups always belong to the user, so
+      // they stay visible even in Куратор mode — they ARE curator data.
       final list = _sanitizeGroups([
         ...rawList,
         ..._readLocalImportedGroups(prefs),
@@ -1074,7 +1089,13 @@ class _ScheduleScreenState extends State<ScheduleScreen>
             _error = null;
           }
         });
-        await prefs.setString(kGroupsCachePrefsKey, jsonEncode(list));
+        // Cache under a source-aware key so flipping Куратор↔Сайт doesn't
+        // briefly show the wrong list on next launch before the network
+        // returns.
+        final cacheKey = _source == ScheduleSource.manual
+            ? kGroupsCacheManualPrefsKey
+            : kGroupsCachePrefsKey;
+        await prefs.setString(cacheKey, jsonEncode(list));
         if (groupChanged) {
           await prefs.setString(kSelectedGroupPrefsKey, nextGroup);
         }
@@ -2107,188 +2128,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     linkCtrl.dispose();
   }
 
-  Future<void> _showAiAssistantSheet(LessonModel lesson) async {
-    final key = buildNoteKey(lesson);
-    final hw = _lessonHomework[key] ?? '';
-    final note = _lessonNotes[key] ?? '';
-    final teacher = displayTeacher(lesson.teacher) ?? 'викладач не вказаний';
-    final type = (lesson.lessonType ?? 'заняття').trim();
-
-    String activeOutput = _buildAiPromptResponse(
-      mode: 'plan',
-      lesson: lesson,
-      homework: hw,
-      note: note,
-    );
-
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: _kCardBg,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(Icons.auto_awesome, color: _kGoldLight),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'AI-Асистент • ${lesson.subject}',
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Скопіювати відповідь',
-                      icon: const Icon(Icons.copy, size: 20),
-                      onPressed: () =>
-                          _copyText('Підказку AI-Асистента', activeOutput),
-                    ),
-                  ],
-                ),
-                Text(
-                  '${lesson.date} • ${lesson.lessonNumber} пара • $type • $teacher',
-                  style:
-                      const TextStyle(fontSize: 12, color: Color(0xFFA6B0C3)),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    ActionChip(
-                      avatar: const Icon(Icons.checklist, size: 16),
-                      label: const Text('План підготовки'),
-                      onPressed: () => setSheetState(() {
-                        activeOutput = _buildAiPromptResponse(
-                          mode: 'plan',
-                          lesson: lesson,
-                          homework: hw,
-                          note: note,
-                        );
-                      }),
-                    ),
-                    ActionChip(
-                      avatar: const Icon(Icons.quiz_outlined, size: 16),
-                      label: const Text('Питання до семінару'),
-                      onPressed: () => setSheetState(() {
-                        activeOutput = _buildAiPromptResponse(
-                          mode: 'questions',
-                          lesson: lesson,
-                          homework: hw,
-                          note: note,
-                        );
-                      }),
-                    ),
-                    ActionChip(
-                      avatar: const Icon(Icons.summarize_outlined, size: 16),
-                      label: const Text('Шпаргалка-чеклист'),
-                      onPressed: () => setSheetState(() {
-                        activeOutput = _buildAiPromptResponse(
-                          mode: 'checklist',
-                          lesson: lesson,
-                          homework: hw,
-                          note: note,
-                        );
-                      }),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Container(
-                  width: double.infinity,
-                  constraints: const BoxConstraints(maxHeight: 280),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: _kChipBg,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: _kBorderColor),
-                  ),
-                  child: SingleChildScrollView(
-                    child: SelectableText(
-                      activeOutput,
-                      style: const TextStyle(fontSize: 13.5, height: 1.45),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () async {
-                          await _saveNote(lesson, activeOutput);
-                          if (!ctx.mounted) return;
-                          Navigator.pop(ctx);
-                          if (!mounted) return;
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Збережено в нотатку до пари'),
-                            ),
-                          );
-                        },
-                        icon: const Icon(Icons.bookmark_add_outlined, size: 18),
-                        label: const Text('Зберегти в нотатку'),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: () => _openExternalUrl(kMoodleUrl),
-                        icon: const Icon(Icons.school_outlined, size: 18),
-                        label: const Text('Відкрити курс'),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  String _buildAiPromptResponse({
-    required String mode,
-    required LessonModel lesson,
-    required String homework,
-    required String note,
-  }) {
-    final subject = lesson.subject;
-    final hwBlock = homework.isNotEmpty
-        ? '\n• Враховано активне завдання: «$homework».'
-        : '';
-    final noteBlock =
-        note.isNotEmpty ? '\n• Враховано вашу нотатку: «$note».' : '';
-
-    if (mode == 'questions') {
-      return 'Типові контрольні питання до пари «$subject»:\n'
-          '1. Які базові означення та теореми лежать в основі поточної теми?\n'
-          '2. Який алгоритм розв’язання типової задачі застосовується на практиці?\n'
-          '3. Які граничні умови або типові помилки виникають під час обчислень?\n'
-          '4. Як перевірити правильність отриманого результату?$hwBlock$noteBlock';
-    }
-    if (mode == 'checklist') {
-      return 'Швидкий чеклист перед підключенням (${lesson.timeStart}):\n'
-          '✓ Перевірити мікрофон, камеру та стабільність мережі.\n'
-          '✓ Відкрити методичні вказівки та курс «$subject» у Moodle.\n'
-          '✓ Підготувати чернетку або файл із виконаним завданням.$hwBlock$noteBlock';
-    }
-    return 'План експрес-підготовки до заняття «$subject» (${lesson.date} о ${lesson.timeStart}):\n'
-        '1. Повторити ключові формули та терміни попередньої лекції (15 хв).\n'
-        '2. Розібрати 2–3 приклади типових задач з методички (25 хв).\n'
-        '3. Зафіксувати 1–2 уточнювальні запитання викладачу (${displayTeacher(lesson.teacher) ?? 'за розкладом'}).$hwBlock$noteBlock';
-  }
-
   DateTime? _parseLessonDateTime(String dateDdMmYyyy, String hhmm) {
     final baseDate = _tryParseDdMmYyyy(dateDdMmYyyy);
     if (baseDate == null) return null;
@@ -2429,6 +2268,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     required IconData icon,
     required String label,
     required VoidCallback onTap,
+    VoidCallback? onLongPress,
     double horizontalPadding = 14,
     double verticalPadding = 8,
   }) {
@@ -2436,6 +2276,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(22),
         child: Ink(
           decoration: BoxDecoration(
@@ -2873,29 +2714,15 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Flexible(
-                          child: Text.rich(
-                            TextSpan(
-                              children: [
-                                TextSpan(
-                                  text: _source == ScheduleSource.manual
-                                      ? 'Режим офлайн: завантажено куратором '
-                                      : 'Офлайн-кеш: збережений розклад ',
-                                  style: const TextStyle(
-                                    fontSize: 11.5,
-                                    color: Color(0xFFA6B0C3),
-                                  ),
-                                ),
-                                const TextSpan(
-                                  text: '⚡ Преміум підключено',
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: _kGoldText,
-                                  ),
-                                ),
-                              ],
-                            ),
+                          child: Text(
+                            _source == ScheduleSource.manual
+                                ? 'Режим офлайн: розклад завантажено куратором'
+                                : 'Офлайн-кеш: збережений розклад',
                             textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              color: Color(0xFFA6B0C3),
+                            ),
                           ),
                         ),
                       ],
@@ -3411,27 +3238,30 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                                 const SizedBox(height: 10),
                                                 Row(
                                                   children: [
-                                                    _buildGoldGradientButton(
-                                                      icon: Icons.videocam,
-                                                      label: 'Zoom',
-                                                      horizontalPadding: 14,
-                                                      verticalPadding: 7,
-                                                      onTap: () {
-                                                        if (zoomCfg != null) {
-                                                          _launchZoom(zoomCfg);
-                                                        } else {
-                                                          _showZoomDialog(item);
-                                                        }
-                                                      },
-                                                    ),
-                                                    const SizedBox(width: 8),
                                                     Expanded(
-                                                      child: _buildDarkPillButton(
-                                                        icon: Icons.edit,
-                                                        label: 'Змінити Zoom',
-                                                        onTap: () =>
-                                                            _showZoomDialog(
-                                                                item),
+                                                      child: _buildGoldGradientButton(
+                                                        icon: Icons.videocam,
+                                                        label: zoomCfg == null
+                                                            ? 'Додати Zoom'
+                                                            : 'Zoom',
+                                                        horizontalPadding: 14,
+                                                        verticalPadding: 7,
+                                                        onTap: () {
+                                                          if (zoomCfg != null) {
+                                                            _launchZoom(zoomCfg);
+                                                          } else {
+                                                            _showZoomDialog(item);
+                                                          }
+                                                        },
+                                                        // Long-press opens
+                                                        // the editor so an
+                                                        // existing Zoom link
+                                                        // can be changed —
+                                                        // replaces the old
+                                                        // duplicate 'Змінити
+                                                        // Zoom' button.
+                                                        onLongPress: () =>
+                                                            _showZoomDialog(item),
                                                       ),
                                                     ),
                                                     const SizedBox(width: 8),
@@ -3459,18 +3289,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                                         goldIcon: false,
                                                         onTap: () =>
                                                             _showMaterialsSheet(
-                                                                item),
-                                                      ),
-                                                    ),
-                                                    const SizedBox(width: 8),
-                                                    Expanded(
-                                                      child: _buildDarkPillButton(
-                                                        icon:
-                                                            Icons.auto_awesome,
-                                                        label:
-                                                            'AI-Асистент ✨',
-                                                        onTap: () =>
-                                                            _showAiAssistantSheet(
                                                                 item),
                                                       ),
                                                     ),
