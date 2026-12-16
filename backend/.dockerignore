@@ -5,7 +5,14 @@ __pycache__/
 venv/
 htmlcov/
 coverage.xml
-data/
+# Keep the seed schedule.db (2707 lessons) in the image so the container boots
+# with data instead of empty-until-sync. Exclude only the runtime journals and
+# per-deploy secrets that must NOT ship in an image.
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+data/admin_session_secret
+data/analytics_salt
 downloads/
 tests/
 requirements-dev.txt

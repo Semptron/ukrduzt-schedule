@@ -1,9 +1,131 @@
+import os
 import sqlite3
 from pathlib import Path
 from parser import normalize_teacher_name
 from quality import is_valid_group, is_valid_teacher, sanitize_lesson
 
-DB_PATH = Path("data/schedule.db")
+# Preferred DB filename. The web-upload path on GitHub (and a careless `mv`)
+# has been seen to mangle this to "hedule.db" (losing the "sc" prefix) or
+# "chedule.db" — the container then ships a dead seed file while init_db()
+# silently creates a fresh empty one. _resolve_db_path() below recovers from
+# that by scanning data/ for a plausible SQLite DB if the preferred name is
+# absent, so a typo'd upload self-heals instead of leaving the schedule empty.
+DB_FILENAME = "schedule.db"
+DB_DIR = Path("data")
+DB_PATH = DB_DIR / DB_FILENAME
+
+
+def _resolve_db_path() -> Path:
+    """Return the DB path to use, recovering from a typo'd seed filename.
+
+    Order of preference:
+    1. ``UKRDUTZ_DB_PATH`` env override (escape hatch for ops).
+    2. ``data/schedule.db`` (the canonical name) — used if it exists AND has a
+       ``lessons`` table with rows. An empty canonical (e.g. init_db just
+       created it fresh on a container that also ships a typo'd full seed like
+       ``hedule.db``) is NOT trusted on its own — see step 4.
+    3. The largest ``*.db`` file in ``data/`` whose header is ``SQLite format 3``
+       AND which has a non-empty ``lessons`` table — this catches the historical
+       ``hedule.db`` mangling. Largest wins because the seed (2707 lessons,
+       ~1.6 MB) must beat an empty ~45 KB scratch DB. If two candidates are
+       near-equal, the one matching ``schedule``/``hedule``/``chedule`` in name
+       wins as a tiebreaker.
+    4. If no seeded candidate is found, fall back to the canonical path (which
+       init_db will then create/fill via sync) — so a clean install behaves
+       unchanged. A *present but empty* canonical also falls through to here so
+       the sync loop can populate it rather than silently adopting a scratch DB.
+    """
+    env = os.environ.get("UKRDUTZ_DB_PATH")
+    if env:
+        return Path(env)
+
+    if not DB_DIR.is_dir():
+        return DB_DIR / DB_FILENAME  # init_db() will mkdir + create it
+
+    candidates = []
+    for p in DB_DIR.glob("*.db"):
+        try:
+            size = p.stat().st_size
+        except OSError:
+            continue
+        # Verify it's actually SQLite (magic: "SQLite format 3\0"). A truncated
+        # upload or a stray file must not be adopted as the schedule DB.
+        try:
+            with open(p, "rb") as fh:
+                magic = fh.read(16)
+        except OSError:
+            continue
+        if magic != b"SQLite format 3\x00":
+            continue
+        # A real schedule seed has a non-empty lessons table. An empty file
+        # (fresh init_db, WAL scratch, partial upload) is NOT a valid seed —
+        # don't let it shadow a real one. We probe defensively (any error →
+        # treat as non-seed) so a corrupt DB never crashes the resolver.
+        seeded = _db_has_lessons(p)
+        name_hint = 1 if any(t in p.name.lower()
+                             for t in ("schedule", "hedule", "chedule")) else 0
+        candidates.append((seeded, name_hint, size, p))
+
+    if not candidates:
+        return DB_DIR / DB_FILENAME  # nothing real to adopt; init_db creates fresh
+
+    # Prefer a SEEDED candidate (real schedule data). Only if none is seeded do
+    # we consider non-seeded files — and even then only a name-matched one, so a
+    # stray scratch.db can't hijack the schedule. If nothing qualifies, fall
+    # back to the canonical path so init_db + sync populate it cleanly.
+    seeded = [c for c in candidates if c[0]]
+    if seeded:
+        # Sort seeded by name-hint then size desc: the real seed (~1.6 MB,
+        # 2707 lessons) outranks a smaller seeded file; name match breaks ties.
+        seeded.sort(key=lambda c: (c[1], c[2]), reverse=True)
+        return seeded[0][3]
+
+    # No seeded file. Prefer a name-matched non-seeded one (e.g. an empty
+    # schedule.db that init_db will fill) over a scratch.db we've never seen.
+    name_matched = [c for c in candidates if c[1]]
+    if name_matched:
+        name_matched.sort(key=lambda c: c[2], reverse=True)
+        return name_matched[0][3]
+
+    return DB_DIR / DB_FILENAME  # nothing plausible; let init_db create canonical
+
+
+def _db_has_lessons(path: Path) -> bool:
+    """True if ``path`` is a SQLite DB with a ``lessons`` table holding ≥1 row.
+
+    Used by _resolve_db_path to tell a real seed from an empty scratch file.
+    Any error (corrupt DB, locked, missing table) → False, never raises.
+    """
+    try:
+        conn = sqlite3.connect(str(path), timeout=2.0)
+        try:
+            row = conn.execute(
+                "SELECT count(*) FROM sqlite_master "
+                "WHERE type='table' AND name='lessons'"
+            ).fetchone()
+            if not row or row[0] == 0:
+                return False
+            return conn.execute("SELECT count(*) FROM lessons").fetchone()[0] > 0
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False
+
+
+def _apply_resolved_db_path() -> None:
+    """Resolve once at import time and pin DB_PATH to the result.
+
+    Module-level (not per-call) because changing DB_PATH mid-run would split
+    writes across two files. Tests monkeypatch DB_PATH directly and call this
+    to re-resolve against their tmp layout.
+    """
+    global DB_PATH
+    DB_PATH = _resolve_db_path()
+
+
+# Pin DB_PATH to whatever _resolve_db_path finds (canonical, env override, or
+# a typo'd-but-real seed like hedule.db). Runs at import; re-runnable by tests.
+_apply_resolved_db_path()
 
 # The latest schema version after all migrations in _migrate() have run.
 # Bump this when adding a new `if version < N` block to _migrate(). Tests
