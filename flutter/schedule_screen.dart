@@ -1366,64 +1366,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     await _persistSelectedDate();
   }
 
-  Future<void> _showZoomProposalDialog() async {
-    final dateController = TextEditingController(text: _selectedDate ?? _formatDateDdMmYyyy(kyivToday()));
-    final lessonController = TextEditingController();
-    final urlController = TextEditingController();
-    final codeController = TextEditingController();
-    final passwordController = TextEditingController();
-    final formKey = GlobalKey<FormState>();
-    bool sending = false;
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: const Text('Запропонувати Zoom'),
-          content: SingleChildScrollView(
-            child: Form(
-              key: formKey,
-              child: Column(mainAxisSize: MainAxisSize.min, children: [
-                Text('Група: $_selectedGroup'),
-                TextFormField(controller: dateController, decoration: const InputDecoration(labelText: 'Дата (ДД.ММ.РРРР)'), validator: (v) => (v ?? '').trim().isEmpty ? 'Вкажи дату' : null),
-                TextFormField(controller: lessonController, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Номер пари'), validator: (v) => (int.tryParse(v ?? '') ?? 0) < 1 ? 'Вкажи номер пари' : null),
-                TextFormField(controller: urlController, decoration: const InputDecoration(labelText: 'Посилання Zoom'), validator: (v) => (Uri.tryParse(v ?? '')?.host == 'zoom.us' || (Uri.tryParse(v ?? '')?.host.endsWith('.zoom.us') == true)) ? null : 'Потрібне офіційне посилання Zoom'),
-                TextFormField(controller: codeController, decoration: const InputDecoration(labelText: 'ID конференції (необов’язково)')),
-                TextFormField(controller: passwordController, decoration: const InputDecoration(labelText: 'Код доступу (необов’язково)')),
-                const SizedBox(height: 8),
-                const Text('Посилання стане доступним групі після перевірки адміністратором.', style: TextStyle(fontSize: 12)),
-              ]),
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: sending ? null : () => Navigator.pop(dialogContext), child: const Text('Скасувати')),
-            FilledButton(onPressed: sending ? null : () async {
-              if (!formKey.currentState!.validate()) return;
-              setDialogState(() => sending = true);
-              try {
-                final uri = Uri.parse('${widget.apiBaseUrl.replaceAll(RegExp(r'/+$'), '')}/api/v1/zoom/proposals');
-                final response = await http.post(uri, headers: {...kHttpHeaders, 'Content-Type': 'application/json'}, body: jsonEncode({
-                  'group': _selectedGroup, 'date': dateController.text.trim(),
-                  'lesson_number': int.parse(lessonController.text.trim()),
-                  'meeting_url': urlController.text.trim(), 'meeting_code': codeController.text.trim(),
-                  'meeting_password': passwordController.text.trim(),
-                })).timeout(kMetadataTimeout);
-                final data = jsonDecode(response.body) as Map<String, dynamic>;
-                if (response.statusCode < 200 || response.statusCode >= 300) throw Exception(data['detail'] ?? 'Не вдалося надіслати пропозицію');
-                if (!mounted) return;
-                Navigator.pop(dialogContext);
-                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Zoom надіслано адміністратору на перевірку.')));
-              } catch (error) {
-                setDialogState(() => sending = false);
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
-              }
-            }, child: sending ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Надіслати')),
-          ],
-        ),
-      ),
-    );
-    dateController.dispose(); lessonController.dispose(); urlController.dispose(); codeController.dispose(); passwordController.dispose();
-  }
-
   Future<void> _showCalendarSubscribeDialog() async {
     final webcal = buildCalendarSubscribeUri(widget.apiBaseUrl, _selectedGroup);
     if (webcal == null) {
@@ -2873,6 +2815,11 @@ class _ScheduleScreenState extends State<ScheduleScreen>
               ),
             ),
           ),
+          IconButton(
+            tooltip: 'Відкрити Moodle',
+            onPressed: () => _openExternalUrl(kMoodleUrl),
+            icon: const Icon(Icons.school_outlined, color: Colors.white70),
+          ),
           if (_groupChosen) ...[
             IconButton(
               tooltip: 'Оновити розклад',
@@ -2885,14 +2832,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
               onSelected: (v) {
                 if (v == 'bells') _showBellsSheet();
                 if (v == 'calendar') _showCalendarSubscribeDialog();
-                if (v == 'zoom') _showZoomProposalDialog();
-                if (v == 'moodle') _openExternalUrl(kMoodleUrl);
-                if (v == 'share' && selectedDayLessons.isNotEmpty) {
-                  _shareDaySchedule(activeDate, selectedDayLessons);
-                }
-                if (v == 'export' && selectedDayLessons.isNotEmpty) {
-                  _exportDayToCalendar(activeDate, selectedDayLessons);
-                }
               },
               itemBuilder: (ctx) => const [
                 PopupMenuItem(
@@ -2907,17 +2846,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                   ),
                 ),
                 PopupMenuItem(
-                  value: 'zoom',
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.video_call_outlined, size: 20),
-                      SizedBox(width: 12),
-                      Text('Запропонувати Zoom'),
-                    ],
-                  ),
-                ),
-                PopupMenuItem(
                   value: 'calendar',
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -2925,39 +2853,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                       Icon(Icons.event_repeat, size: 20),
                       SizedBox(width: 12),
                       Text('Підписка на календар'),
-                    ],
-                  ),
-                ),
-                PopupMenuItem(
-                  value: 'share',
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.send_outlined, size: 20),
-                      SizedBox(width: 12),
-                      Text('Поділитися днем'),
-                    ],
-                  ),
-                ),
-                PopupMenuItem(
-                  value: 'export',
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.calendar_month_outlined, size: 20),
-                      SizedBox(width: 12),
-                      Text('Додати день у календар'),
-                    ],
-                  ),
-                ),
-                PopupMenuItem(
-                  value: 'moodle',
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.school_outlined, size: 20),
-                      SizedBox(width: 12),
-                      Text('Відкрити Moodle'),
                     ],
                   ),
                 ),
@@ -2977,21 +2872,30 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(
-                          _source == ScheduleSource.manual
-                              ? Icons.cloud_download_outlined
-                              : Icons.offline_pin_outlined,
-                          size: 14,
-                          color: const Color(0xFFA6B0C3),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          _source == ScheduleSource.manual
-                              ? 'Розклад куратора'
-                              : 'Показано збережений розклад',
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            color: Color(0xFFA6B0C3),
+                        Flexible(
+                          child: Text.rich(
+                            TextSpan(
+                              children: [
+                                TextSpan(
+                                  text: _source == ScheduleSource.manual
+                                      ? 'Режим офлайн: завантажено куратором '
+                                      : 'Офлайн-кеш: збережений розклад ',
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    color: Color(0xFFA6B0C3),
+                                  ),
+                                ),
+                                const TextSpan(
+                                  text: '⚡ Преміум підключено',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: _kGoldText,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            textAlign: TextAlign.center,
                           ),
                         ),
                       ],
@@ -3065,6 +2969,31 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                     ],
                   ),
                 ),
+                if (!_showAllDates && selectedDayLessons.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: _buildDarkPillButton(
+                            icon: Icons.calendar_month_outlined,
+                            label: 'У календар',
+                            onTap: () => _exportDayToCalendar(
+                                activeDate, selectedDayLessons),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _buildDarkPillButton(
+                            icon: Icons.send_outlined,
+                            label: 'Telegram',
+                            onTap: () => _shareDaySchedule(
+                                activeDate, selectedDayLessons),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 if (!_showAllDates && dates.isNotEmpty)
                   SizedBox(
                     height: 44,
@@ -3336,24 +3265,74 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                                   ],
                                                 ),
                                                 const SizedBox(height: 8),
-                                                if (homework != null && homework.isNotEmpty) ...[
-                                                  const SizedBox(height: 6),
-                                                  Container(
+                                                InkWell(
+                                                  onTap: () =>
+                                                      _showNoteAndHomeworkDialog(
+                                                          item),
+                                                  borderRadius:
+                                                      BorderRadius.circular(20),
+                                                  child: Container(
                                                     width: double.infinity,
-                                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                                                    decoration: BoxDecoration(
-                                                      color: _kChipBg,
-                                                      borderRadius: BorderRadius.circular(10),
-                                                      border: Border.all(color: _kBorderColor),
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 12,
+                                                      vertical: 7,
                                                     ),
-                                                    child: Text(
-                                                      'Завдання: $homework',
-                                                      maxLines: 2,
-                                                      overflow: TextOverflow.ellipsis,
-                                                      style: const TextStyle(fontSize: 12.5, color: Colors.white70),
+                                                    decoration: BoxDecoration(
+                                                      gradient: LinearGradient(
+                                                        colors: [
+                                                          const Color(0xFF4F4222)
+                                                              .withOpacity(0.75),
+                                                          const Color(0xFF28241C),
+                                                        ],
+                                                      ),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              20),
+                                                      border: Border.all(
+                                                        color: _kGoldLight
+                                                            .withOpacity(0.55),
+                                                      ),
+                                                    ),
+                                                    child: Row(
+                                                      children: [
+                                                        const Icon(
+                                                          Icons
+                                                              .edit_note_rounded,
+                                                          size: 17,
+                                                          color: _kGoldLight,
+                                                        ),
+                                                        const SizedBox(width: 6),
+                                                        Expanded(
+                                                          child: Text(
+                                                            homework != null &&
+                                                                    homework
+                                                                        .isNotEmpty
+                                                                ? 'Завдання: $homework'
+                                                                : 'Додати завдання / дедлайн...',
+                                                            maxLines: 1,
+                                                            overflow:
+                                                                TextOverflow
+                                                                    .ellipsis,
+                                                            style: TextStyle(
+                                                              fontSize: 12.5,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w600,
+                                                              color: homework !=
+                                                                          null &&
+                                                                      homework
+                                                                          .isNotEmpty
+                                                                  ? Colors.white
+                                                                  : Colors
+                                                                      .white70,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ],
                                                     ),
                                                   ),
-                                                ],
+                                                ),
                                                 if (zoomCfg != null &&
                                                     zoomCfg.mode ==
                                                         'credentials') ...[
@@ -3432,45 +3411,68 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                                 const SizedBox(height: 10),
                                                 Row(
                                                   children: [
+                                                    _buildGoldGradientButton(
+                                                      icon: Icons.videocam,
+                                                      label: 'Zoom',
+                                                      horizontalPadding: 14,
+                                                      verticalPadding: 7,
+                                                      onTap: () {
+                                                        if (zoomCfg != null) {
+                                                          _launchZoom(zoomCfg);
+                                                        } else {
+                                                          _showZoomDialog(item);
+                                                        }
+                                                      },
+                                                    ),
+                                                    const SizedBox(width: 8),
                                                     Expanded(
-                                                      child: _buildGoldGradientButton(
-                                                        icon: Icons.videocam,
-                                                        label: zoomCfg == null ? 'Налаштувати Zoom' : 'Відкрити Zoom',
-                                                        onTap: () {
-                                                          if (zoomCfg != null) {
-                                                            _launchZoom(zoomCfg);
-                                                          } else {
-                                                            _showZoomDialog(item);
-                                                          }
-                                                        },
+                                                      child: _buildDarkPillButton(
+                                                        icon: Icons.edit,
+                                                        label: 'Змінити Zoom',
+                                                        onTap: () =>
+                                                            _showZoomDialog(
+                                                                item),
                                                       ),
                                                     ),
                                                     const SizedBox(width: 8),
-                                                    PopupMenuButton<String>(
-                                                      tooltip: 'Дії із заняттям',
-                                                      icon: const Icon(Icons.more_horiz, color: _kGoldLight),
-                                                      onSelected: (action) {
-                                                        switch (action) {
-                                                          case 'zoom':
-                                                            _showZoomDialog(item);
-                                                            break;
-                                                          case 'note':
-                                                            _showNoteAndHomeworkDialog(item);
-                                                            break;
-                                                          case 'materials':
-                                                            _showMaterialsSheet(item);
-                                                            break;
-                                                          case 'ai':
-                                                            _showAiAssistantSheet(item);
-                                                            break;
-                                                        }
-                                                      },
-                                                      itemBuilder: (context) => [
-                                                        const PopupMenuItem(value: 'zoom', child: Text('Змінити посилання Zoom')),
-                                                        const PopupMenuItem(value: 'note', child: Text('Нотатка та завдання')),
-                                                        PopupMenuItem(value: 'materials', child: Text(materialsCount > 0 ? 'Матеріали ($materialsCount)' : 'Матеріали')),
-                                                        const PopupMenuItem(value: 'ai', child: Text('AI-Асистент')),
-                                                      ],
+                                                    _buildDarkPillButton(
+                                                      icon: Icons
+                                                          .note_add_outlined,
+                                                      label: 'Нотатка',
+                                                      onTap: () =>
+                                                          _showNoteAndHomeworkDialog(
+                                                              item),
+                                                    ),
+                                                  ],
+                                                ),
+                                                const SizedBox(height: 8),
+                                                Row(
+                                                  children: [
+                                                    Expanded(
+                                                      child: _buildDarkPillButton(
+                                                        icon: Icons
+                                                            .folder_outlined,
+                                                        label: materialsCount >
+                                                                0
+                                                            ? 'Матеріали ($materialsCount) 📚'
+                                                            : 'Матеріали 📚',
+                                                        goldIcon: false,
+                                                        onTap: () =>
+                                                            _showMaterialsSheet(
+                                                                item),
+                                                      ),
+                                                    ),
+                                                    const SizedBox(width: 8),
+                                                    Expanded(
+                                                      child: _buildDarkPillButton(
+                                                        icon:
+                                                            Icons.auto_awesome,
+                                                        label:
+                                                            'AI-Асистент ✨',
+                                                        onTap: () =>
+                                                            _showAiAssistantSheet(
+                                                                item),
+                                                      ),
                                                     ),
                                                   ],
                                                 ),

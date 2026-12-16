@@ -491,7 +491,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             onPressed: _openManualUpload,
           ),
           IconButton(
-            tooltip: 'Нагадування про пару',
+            tooltip: 'Нагадування',
             iconSize: 28,
             icon: const Icon(Icons.notifications_outlined),
             onPressed: _editReminder,
@@ -595,26 +595,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ],
           ),
         ),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            if (today.isNotEmpty)
-              Text(
-                '${today.length} ${_pairWord(today.length)}',
-                style: const TextStyle(fontSize: kBodyText),
-              ),
-            TextButton.icon(
-              onPressed: widget.onOpenSchedule,
-              icon: const Icon(Icons.edit_calendar_outlined, size: 18),
-              label: const Text('Змінити групу'),
-              style: TextButton.styleFrom(
-                minimumSize: const Size(48, 44),
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                tapTargetSize: MaterialTapTargetSize.padded,
-              ),
-            ),
-          ],
-        ),
+        if (today.isNotEmpty)
+          Text(
+            '${today.length} ${_pairWord(today.length)}',
+            style: const TextStyle(fontSize: kBodyText),
+          ),
       ],
     );
   }
