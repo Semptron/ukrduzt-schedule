@@ -1080,34 +1080,50 @@ fallback `Dockerfile`. Змінні: `SYNC_TOKEN`, `BACKUP_S3_BUCKET` (optional)
 `SENTRY_DSN` (optional, Flutter через `--dart-define`).
 
 
-## Private administration (Render)
+---
 
-The administrator entry point is `/admin` and is intentionally not linked from
-public pages. It is also marked `noindex` and excluded in `robots.txt`; this is
-not a substitute for authentication. Configure `ADMIN_USERNAME`, `ADMIN_PASSWORD`,
-`ADMIN_SESSION_SECRET`, and `CRON_PING_TOKEN` as Render environment variables.
-Use a unique strong password and long random secrets; never commit them to Git.
-Admin sessions are signed, HTTP-only, Secure, SameSite=Strict cookies with a
-12-hour lifetime. Login, upload, delete, and sync actions are rate limited.
+## Тримання Render awake через cron-job.org
 
-The admin dashboard can create a cron-job.org keep-alive job. It calls the
-secret-protected `/api/v1/cron/ping` endpoint. Scheduled pings can reduce the
-chance that a free instance sleeps, but cannot guarantee uninterrupted uptime;
-for reliable always-on service, use a paid always-on Render instance. The
-cron-job.org free request quota and schedule jitter should be checked in its
-current account plan before choosing an interval.
+Render's **free** web service засинає після ~15 хв без активності та
+cold-start'ить (~50с) на наступний запит. Щоб Flutter-додаток ніколи не
+чекав на cold start, тримайте інстанс теплим через безкоштовний
+[console.cron-job.org](https://console.cron-job.org).
 
-## Публічний вебінтерфейс та PWA
+### Налаштування (2 хвилини)
 
-- `/` — адаптивна стартова сторінка з пошуком і збереженням останньої групи на пристрої.
-- `/schedule?group=...` — розклад групи з фільтрами за періодом, посиланнями на онлайн-заняття та експортом у календар.
-- `/teachers` і `/teacher?name=...` — довідник викладачів та перегляд їхнього розкладу.
-- `/admin` — окрема адміністративна панель; посилання на неї не показується у публічній навігації. Для входу потрібні `ADMIN_USERNAME`, `ADMIN_PASSWORD` та `ADMIN_SESSION_SECRET` у середовищі сервера.
-- `/manifest.webmanifest`, `/sw.js`, `/icon.svg` — встановлення як PWA та кешування раніше переглянутих сторінок/розкладів для офлайн-доступу.
-- Експорт `.ics` містить нагадування календаря за 15 хвилин до заняття. Фактичне сповіщення залежить від календарного застосунку користувача.
+1. Зареєструйтесь на https://console.cron-job.org (входить через Google/Apple/пароль).
+2. **Create Cron Job** → заповніть:
+   - **Title:** `ukrduzt-keepalive`
+   - **URL:** `https://<ваш-сервіс>.onrender.com/ping`
+   - **Execution Schedule:** Every 10 minutes (або 14 — будь-що < 15)
+   - **Request Method:** `GET`
+   - **Timeout:** 30 seconds
+   - **Notify on failure:** ✓ (отримаєте лист, якщо Render впаде)
+3. **Save**. Готово.
 
-Офлайн-режим показує лише сторінки й розклади, які вже відкривалися онлайн на цьому пристрої. Для push-сповіщень у закритому браузері потрібні окремі VAPID-ключі, серверні підписки та налаштування доставки; цей функціонал не слід вважати активованим лише через встановлення PWA.
+### Чому `/ping`, а не `/health`
 
-### Перевірка перед публікацією
+`/ping` — найлегший ендпоінт: не читає БД, не перевіряє стан sync, не пише
+в лог. Один запит коштує ~0 мс CPU. `/health` робить більше (читає
+`_sync_running`, `_last_stats`) — теж працює, але `/ping` дешевший для
+щохвилинного пінгу.
 
-У цьому середовищі успішно проходять 95 тестів із наборів бази даних, парсера, якості, резервного копіювання, журналювання, часового поясу, віджета та вебінтерфейсу. Повний набір `backend/tests/test_main.py` у середовищі підготовки не був виконаний, оскільки тут не встановлено `slowapi`; залежність уже оголошена у `backend/requirements.txt` і встановлюється під час Docker build. Flutter SDK у середовищі підготовки відсутній, тому Android-збірка не перевірялася.
+```bash
+# Перевірте вручну:
+curl https://<ваш-сервіс>.onrender.com/ping
+# {"status":"ok"}
+```
+
+### Альтернативи
+
+- **UptimeRobot** (free, 5-хв інтервал) — створіть HTTP monitor на `/ping`.
+- **GitHub Actions** cron (5-хв інтервал, але не підходить — Actions не
+  запускається частіше за 5 хв на free).
+- **Розширення Render до Starter ($7/міс)** — інстанс ніколи не засинає,
+  + persistent disk для `schedule.db` (кураторські завантаження переживають
+  redeploy).
+
+### Перевірка що пінг працює
+
+У логах Render (tab Logs) ви побачите `GET /ping` кожні 10 хв з кодом 200.
+У cron-job.org → dashboard → останній запуск має бути зеленим.

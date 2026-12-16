@@ -11,19 +11,23 @@ services:
     region: frankfurt
     healthCheckPath: /health
     autoDeploy: true
+    # Render's free web service spins down after ~15 min of inactivity, then
+    # cold-starts (~50s) on the next request. To keep the instance warm, set up
+    # a cron job at https://console.cron-job.org that GETs /ping every 10-14
+    # minutes. /ping is the lightest endpoint (no DB, no sync state) — see
+    # main.py::ping. Example URL to ping:
+    #   https://<your-service>.onrender.com/ping
     envVars:
       - key: SYNC_INTERVAL_SECONDS
         value: "3600"
       - key: SYNC_TOKEN
         generateValue: true
-      - key: ADMIN_USERNAME
-        value: admin
-      - key: ADMIN_PASSWORD
-        sync: false
-      - key: ADMIN_SESSION_SECRET
-        generateValue: true
-      - key: CRON_PING_TOKEN
-        generateValue: true
+      # Admin panel credentials (defaults are admin/as12as — OVERRIDE in prod).
+      # - key: ADMIN_USERNAME
+      #   value: admin
+      # - key: ADMIN_PASSWORD
+      #   sync: false
+      #   value: "change-me-in-production"
     # A persistent disk keeps data/schedule.db between deploys, but Render only
     # allows disks on paid plans. On "free" the DB is rebuilt from the portal on
     # every start. To enable it, switch plan to "starter" and uncomment:

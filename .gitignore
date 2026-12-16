@@ -45,6 +45,9 @@ htmlcov/
 backend/data/*.db-journal
 backend/data/*.db-wal
 backend/data/*.db-shm
+# Per-deploy secrets/salts generated at runtime — never commit these.
+backend/data/admin_session_secret
+backend/data/analytics_salt
 backend/downloads/
 
 # ---- IDE / OS ----
